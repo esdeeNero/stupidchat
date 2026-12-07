@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		489E25EF560988348D8B04EA /* UpgradeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4885D219ABCC7C0D1BD7991 /* UpgradeTests.swift */; };
 		4DC375D81194A1D82AB32DC9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9B3FF2E8CA1C5314ED6A0967 /* Assets.xcassets */; };
 		548DD8C5745925AE9B040073 /* Notifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BCD914A1184250A034C49DA /* Notifications.swift */; };
 		606EA40F8BF41194DA0ED117 /* DiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B47D8962043F1B7D60D8F1DA /* DiscoveryTests.swift */; };
@@ -48,6 +49,7 @@
 		9B3FF2E8CA1C5314ED6A0967 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A590E5B5B30977732F271E75 /* EndpointDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndpointDiscovery.swift; sourceTree = "<group>"; };
 		B47D8962043F1B7D60D8F1DA /* DiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryTests.swift; sourceTree = "<group>"; };
+		B4885D219ABCC7C0D1BD7991 /* UpgradeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpgradeTests.swift; sourceTree = "<group>"; };
 		C11EDD8A718157CFB88C917E /* Connection.example.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Connection.example.plist; sourceTree = "<group>"; };
 		C477482062F592B6BFCFD869 /* Deployment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Deployment.swift; sourceTree = "<group>"; };
 		F2E4FB9AF09153E1D6AB0DA5 /* StupidChatUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = StupidChatUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -74,6 +76,7 @@
 			children = (
 				2953544F9CD746965461306B /* DeliveryTests.swift */,
 				B47D8962043F1B7D60D8F1DA /* DiscoveryTests.swift */,
+				B4885D219ABCC7C0D1BD7991 /* UpgradeTests.swift */,
 			);
 			path = TihoTests;
 			sourceTree = "<group>";
@@ -229,7 +232,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "target=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Connection.local.plist\"\nif [ -f \"$SRCROOT/Tiho/Connection.local.plist\" ]; then\n  cp \"$SRCROOT/Tiho/Connection.local.plist\" \"$target\"\nelse\n  rm -f \"$target\"\nfi\n";
+			shellScript = "target=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Connection.local.plist\"\nif [ \"$PUBLIC_DISTRIBUTION\" != \"YES\" ] && [ -f \"$SRCROOT/Tiho/Connection.local.plist\" ]; then\n  cp \"$SRCROOT/Tiho/Connection.local.plist\" \"$target\"\nelse\n  rm -f \"$target\"\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -248,6 +251,7 @@
 			files = (
 				AC9E11A06C2BF71F861AF447 /* DeliveryTests.swift in Sources */,
 				606EA40F8BF41194DA0ED117 /* DiscoveryTests.swift in Sources */,
+				489E25EF560988348D8B04EA /* UpgradeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -377,7 +381,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(PUSH_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Tiho/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = stupidchat;
@@ -389,11 +393,12 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.4;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tiho.privatechat;
 				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -403,7 +408,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(PUSH_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Tiho/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = stupidchat;
@@ -415,11 +420,12 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.4;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tiho.privatechat;
 				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};

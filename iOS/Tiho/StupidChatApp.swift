@@ -246,6 +246,9 @@ struct ConversationView: View {
     @State private var replacement=""
     @State private var removing: Message?
     @State private var searching=false
+    @State private var reply: Message?
+    @State private var favorites=false
+    @FocusState private var composing: Bool
     var body: some View {
         ZStack {
             ChatWallpaper()
@@ -257,8 +260,11 @@ struct ConversationView: View {
                             Label("Сообщения зашифрованы",systemImage:"lock.fill").font(.caption2).foregroundStyle(.secondary).padding(.horizontal,12).padding(.vertical,6).background(.thinMaterial,in:Capsule()).padding(.vertical,14)
                             if chat.state.messages.isEmpty { Text("Здесь начинается ваш разговор").font(.subheadline).foregroundStyle(.secondary).padding(24) }
                             ForEach(visibleMessages) { message in
-                                MessageBubble(message:message,onPlay:{ if let data=message.data { chat.play(data) } },onVideo:{ openVideo(message) })
+                                MessageBubble(message:message,replyText:chat.state.messages.first(where:{$0.id==message.replyTo && $0.visible}).map {$0.text.isEmpty ? "Вложение" : $0.text},onPlay:{ if let data=message.data { chat.play(data) } },onVideo:{ openVideo(message) })
                                     .contextMenu {
+                                        Button("Ответить",systemImage:"arrowshape.turn.up.left") {reply=message;composing=true}
+                                        Button(chat.state.starred?.contains(message.id) == true ? "Убрать из избранного" : "В избранное",systemImage:"star") {chat.toggleStar(message.id)}
+                                        if !message.text.isEmpty {Button("Копировать",systemImage:"doc.on.doc") {UIPasteboard.general.string=message.text}}
                                         if message.mine {
                                             if message.kind=="text" {Button("Редактировать",systemImage:"pencil") {replacement=message.text;editing=message}}
                                             Button("Удалить у обоих",systemImage:"trash",role:.destructive) {removing=message}
@@ -267,7 +273,7 @@ struct ConversationView: View {
                                     .id(message.id)
                             }
                         }.padding(.horizontal,10).padding(.bottom,12)
-                    }.scrollDismissesKeyboard(.interactively)
+                    }.defaultScrollAnchor(.bottom).scrollDismissesKeyboard(.interactively)
                         .onAppear { if let id=chat.state.messages.last(where:{$0.visible})?.id { proxy.scrollTo(id,anchor:.bottom) }; chat.markRead() }
                         .onChange(of:chat.state.messages.count) { _,_ in if let id=chat.state.messages.last(where:{$0.visible})?.id { withAnimation {proxy.scrollTo(id,anchor:.bottom)} }; chat.markRead() }
                 }
@@ -290,6 +296,8 @@ struct ConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden,for:.tabBar)
         .toolbar {
+            ToolbarItemGroup(placement:.keyboard) {Spacer();Button("Скрыть клавиатуру",systemImage:"keyboard.chevron.compact.down") {composing=false}}
+            ToolbarItem(placement:.topBarTrailing) {Button {favorites.toggle()} label: {Image(systemName:favorites ? "star.fill":"star")}.accessibilityLabel("Избранные сообщения")}
             ToolbarItem(placement:.principal) {
                 Button { profile=true } label: {
                     VStack(spacing:2) {
@@ -312,20 +320,27 @@ struct ConversationView: View {
             } catch {chat.error=error.localizedDescription}
         }
     }
-    private var visibleMessages: [Message] {chat.state.messages.filter {$0.visible && (search.isEmpty || $0.text.localizedCaseInsensitiveContains(search))}}
+    private var visibleMessages: [Message] {chat.state.messages.filter {$0.visible && (!favorites || chat.state.starred?.contains($0.id) == true) && (search.isEmpty || $0.text.localizedCaseInsensitiveContains(search))}}
     private var composer: some View {
         VStack(spacing:0) {
+            if let reply {
+                HStack {
+                    VStack(alignment:.leading) {Text("Ответ").font(.caption.bold()).foregroundStyle(accent);Text(reply.text.isEmpty ? "Вложение" : reply.text).font(.subheadline).lineLimit(1)}
+                    Spacer()
+                    Button {self.reply=nil} label: {Image(systemName:"xmark.circle.fill")}.accessibilityLabel("Отменить ответ")
+                }.padding(.horizontal,16).padding(.vertical,8)
+            }
             if chat.recording { Text("● Запись · нажмите стоп для отправки").font(.caption).foregroundStyle(.red).padding(.top,8) }
             HStack(alignment:.bottom,spacing:12) {
                 Menu {
                     PhotosPicker(selection:$selection,matching:.any(of:[.images,.videos])) {Label("Фото или видео",systemImage:"photo")}
                     Button {filePicker=true} label: {Label("Из файлов",systemImage:"folder")}
                 } label: {Image(systemName:"paperclip").font(.system(size:24)).foregroundStyle(.secondary).frame(width:28,height:40)}
-                TextField("Сообщение",text:$text,axis:.vertical).lineLimit(1...6).padding(.horizontal,13).padding(.vertical,10).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:20)).accessibilityIdentifier("messageInput")
+                TextField("Сообщение",text:$text,axis:.vertical).lineLimit(1...4).focused($composing).padding(.horizontal,13).padding(.vertical,10).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:20)).accessibilityIdentifier("messageInput")
                 if text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                     Button {Task {await chat.toggleRecording()}} label: {Image(systemName:chat.recording ? "stop.circle.fill":"mic.fill").font(.system(size:25)).frame(width:34,height:40).foregroundStyle(chat.recording ? .red:accent)}.accessibilityLabel(chat.recording ? "Отправить голосовое":"Записать голосовое")
                 } else {
-                    Button {let value=text;Task {if await chat.send(text:value) {text=""}}} label: {
+                    Button {let value=text;Task {if await chat.send(text:value,replyTo:reply?.id) {text="";reply=nil}}} label: {
                         if chat.busy {ProgressView().frame(width:34,height:40)} else {Image(systemName:"arrow.up.circle.fill").font(.system(size:34)).frame(height:40)}
                     }.disabled(chat.busy).accessibilityLabel("Отправить сообщение")
                 }
@@ -342,12 +357,14 @@ struct MessageBubble: View {
     @AppStorage("palette") private var palette = Palette.ocean
     private var accent: Color { palette.color }
     let message: Message
+    var replyText: String? = nil
     let onPlay: () -> Void
     let onVideo: () -> Void
     var body: some View {
         HStack {
             if message.mine {Spacer(minLength:40)}
             VStack(alignment:.leading,spacing:7) {
+                if let replyText {Text(replyText).font(.caption).lineLimit(2).foregroundStyle(.secondary).padding(8).background(accent.opacity(0.1),in:RoundedRectangle(cornerRadius:8))}
                 if message.kind == "photo",let data=message.data,let image=UIImage(data:data) {Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:280).clipShape(RoundedRectangle(cornerRadius:12))}
                 if message.kind == "video" {Button(action:onVideo) {Label("Смотреть видео",systemImage:"play.rectangle.fill").padding(.vertical,20)}.buttonStyle(.plain).foregroundStyle(accent)}
                 if message.kind == "voice" {
@@ -395,7 +412,7 @@ struct SettingsView: View {
                 Section {
                     HStack(spacing:14) {
                         Image("StupidLogo").resizable().frame(width:46,height:46).clipShape(RoundedRectangle(cornerRadius:11))
-                        VStack(alignment:.leading,spacing:4) {Text("stupidchat").font(.headline);Text("Версия 0.4.4").font(.caption).foregroundStyle(.secondary)}
+                        VStack(alignment:.leading,spacing:4) {Text("stupidchat").font(.headline);Text("Версия 0.5.0").font(.caption).foregroundStyle(.secondary)}
                     }.padding(.vertical,4)
                     Text("Переписка загружается при открытии приложения.").font(.caption).foregroundStyle(.secondary)
                 }

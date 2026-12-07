@@ -17,3 +17,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build simulator app without local credentials
         run: xcodebuild -project iOS/StupidChat.xcodeproj -scheme StupidChat -sdk iphonesimulator -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - name: Build Mac Catalyst app without local credentials
+        run: xcodebuild -project iOS/StupidChat.xcodeproj -scheme StupidChat -configuration Release -destination 'generic/platform=macOS,variant=Mac Catalyst' PUBLIC_DISTRIBUTION=YES CODE_SIGNING_ALLOWED=NO build

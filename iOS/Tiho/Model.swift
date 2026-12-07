@@ -6,7 +6,7 @@ import UIKit
 
 struct Profile: Codable, Equatable { var name = "Я"; var bio = "На связи, в своём ритме"; var avatar: Data?; var banner: Data? }
 struct Invite: Codable { let id: String; let key: Data; let name: String; var server: String? = nil }
-struct Message: Codable, Identifiable { var id = UUID().uuidString; var text = ""; var kind = "text"; var data: Data?; var date = Date(); var mine = true; var profile: Profile?; var delivery: String?; var target: String?; var edited: Date?; var deleted: Bool?
+struct Message: Codable, Identifiable { var id = UUID().uuidString; var text = ""; var kind = "text"; var data: Data?; var date = Date(); var mine = true; var profile: Profile?; var delivery: String?; var target: String?; var edited: Date?; var deleted: Bool?; var replyTo: String?
     var visible: Bool { kind != "profile" && deleted != true }
 }
 struct Account: Codable { let id: String; let token: String }
@@ -16,7 +16,7 @@ struct CipherPiece: Codable { let id: String; let index: Int; let total: Int; le
 struct ChunkReply: Decodable { let ok: Bool; let complete: Bool }
 struct DownloadPiece: Decodable { let body: String }
 struct Inbox: Codable { let messages: [Envelope]; var peerOnline: Bool? }
-struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int? }
+struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>? }
 
 enum Vault {
     static func key(_ name: String, create: () -> Data) throws -> Data {
@@ -55,7 +55,13 @@ enum Vault {
     private var player: AVAudioPlayer?
     private var identity: Curve25519.KeyAgreement.PrivateKey?
     private var storageKey: SymmetricKey?
-    private let file = URL.documentsDirectory.appendingPathComponent("history.sealed")
+    private let file: URL = {
+        #if targetEnvironment(macCatalyst)
+        return URL.applicationSupportDirectory.appendingPathComponent("stupidchat",isDirectory:true).appendingPathComponent("history.sealed")
+        #else
+        return URL.documentsDirectory.appendingPathComponent("history.sealed")
+        #endif
+    }()
     init(preview: Bool = false) {
         #if DEBUG
         if preview {
@@ -77,6 +83,7 @@ enum Vault {
         }
         #endif
         do {
+            try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
             identity = try .init(rawRepresentation: Vault.key("identity") { Curve25519.KeyAgreement.PrivateKey().rawRepresentation })
             storageKey = SymmetricKey(data: try Vault.key("storage") { SymmetricKey(size:.bits256).withUnsafeBytes { Data($0) } })
             if FileManager.default.fileExists(atPath:file.path), let key=storageKey {
@@ -84,7 +91,7 @@ enum Vault {
                 state=try JSONDecoder().decode(State.self,from:plain)
             }
             if Deployment.legacyURLs.contains(state.server) { state.server=Deployment.serverURL; try save() }
-            var values=URLResourceValues(); values.isExcludedFromBackup=true; var directory=URL.documentsDirectory; try directory.setResourceValues(values)
+            var values=URLResourceValues(); values.isExcludedFromBackup=true; var directory=file.deletingLastPathComponent(); try directory.setResourceValues(values)
         } catch { self.error="Не удалось открыть защищённое хранилище: \(error.localizedDescription)" }
     }
     func save() throws {
@@ -233,13 +240,13 @@ enum Vault {
         let keys=[identity.publicKey.rawRepresentation.base64EncodedString(),peer.key.base64EncodedString()].sorted().joined()
         return SHA256.hash(data:Data(keys.utf8)).map { String(format:"%02x",$0) }.joined()
     }
-    @discardableResult func send(text: String = "", kind: String = "text", data: Data? = nil, target: String? = nil) async -> Bool {
+    @discardableResult func send(text: String = "", kind: String = "text", data: Data? = nil, target: String? = nil, replyTo: String? = nil) async -> Bool {
         guard !busy,!previewMode,let peer=state.peer else {return false}
         do {
             let obsolete = kind == "profile" ? pendingProfileIDs : []
             guard (state.outbox?.filter { !obsolete.contains($0.id) }.count ?? 0)<50 else {throw NSError(domain:"stupidchat",code:1,userInfo:[NSLocalizedDescriptionKey:"Сначала дождитесь отправки сообщений из очереди"])}
             if let data,data.count>18*1024*1024 {throw NSError(domain:"Вложение больше 18 МБ",code:1)}
-            var message=Message(text:text,kind:kind,data:data,target:target)
+            var message=Message(text:text,kind:kind,data:data,target:target,replyTo:replyTo)
             if let target {
                 guard let original=state.messages.first(where:{$0.id==target}),original.mine,original.visible,
                       kind=="delete" || (kind=="edit" && original.kind=="text" && !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) else {return false}
@@ -262,6 +269,12 @@ enum Vault {
             Task {await flushOutbox()}
             return true
         } catch {self.error="Не удалось подготовить сообщение. \(error.localizedDescription)";return false}
+    }
+    func toggleStar(_ id: String) {
+        let original=state
+        if state.starred == nil {state.starred=[]}
+        if state.starred?.contains(id) == true {state.starred?.remove(id)} else {state.starred?.insert(id)}
+        do {try save()} catch {state=original;self.error=error.localizedDescription}
     }
     func applyChange(_ event: Message) {
         guard let target=event.target, event.kind=="edit" || event.kind=="delete" else {return}
