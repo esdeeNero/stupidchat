@@ -16,7 +16,7 @@ struct CipherPiece: Codable { let id: String; let index: Int; let total: Int; le
 struct ChunkReply: Decodable { let ok: Bool; let complete: Bool }
 struct DownloadPiece: Decodable { let body: String }
 struct Inbox: Codable { let messages: [Envelope]; var peerOnline: Bool? }
-struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>? }
+struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>?; var username: String? }
 
 enum Vault {
     static func key(_ name: String, create: () -> Data) throws -> Data {
@@ -34,6 +34,7 @@ enum Vault {
 @MainActor final class Chat: ObservableObject {
     @Published var state = State()
     @Published var error = ""
+    @Published var authLocked=UserDefaults.standard.bool(forKey:"authLocked")
     @Published var busy = false
     @Published var recording = false
     @Published var attachmentProgress: Double?
@@ -65,7 +66,7 @@ enum Vault {
     init(preview: Bool = false) {
         #if DEBUG
         if preview {
-            previewMode=true
+            previewMode=true;authLocked=false;state.username="preview"
             state.profile=Profile(name:"Вы",bio:"stay a little stupid ✦")
             state.remoteProfile=Profile(name:"Алекс",bio:"музыка, ночной город и хорошие люди")
             state.peer=Invite(id:"preview-peer",key:Data(),name:"Алекс")
@@ -132,7 +133,9 @@ enum Vault {
             let (data,response)=try await Self.network.data(for:req)
             guard let response=response as? HTTPURLResponse else {throw URLError(.badServerResponse)}
             guard (200...299).contains(response.statusCode) else {
-                let message=response.statusCode == 401 ? "Не подходит ключ доступа к серверу или токен аккаунта":"Сервер вернул HTTP \(response.statusCode)"
+                if response.statusCode==401,state.username != nil,!path.hasPrefix("auth/") {authLocked=true;UserDefaults.standard.set(true,forKey:"authLocked")}
+                let serverError=(try? JSONSerialization.jsonObject(with:data)) as? [String:String]
+                let message=serverError?["error"] ?? (response.statusCode == 401 ? "Не подходит ключ доступа к серверу или токен аккаунта":"Сервер вернул HTTP \(response.statusCode)")
                 throw NSError(domain:"stupidchat.relay",code:response.statusCode,userInfo:[NSLocalizedDescriptionKey:message])
             }
             let decoded=try JSONDecoder().decode(T.self,from:data)
@@ -181,7 +184,7 @@ enum Vault {
         let signed=try EndpointDiscovery.verify(data,publicKey:key,lastIssuedAt:state.lastEndpointIssuedAt)
         lastDiscoveredURL=signed.url
         if probe || signed.url != state.server {
-            if let account=state.account {let _: OK=try await request("session/\(account.id)",server:signed.url)}
+            if let account=state.account,!authLocked {let _: OK=try await request("session/\(account.id)",server:signed.url)}
             else {let _: OK=try await request("health",server:signed.url)}
         }
         if signed.url != state.server || signed.issuedAt != state.lastEndpointIssuedAt {
@@ -195,7 +198,7 @@ enum Vault {
         guard !busy else { return }; busy=true; defer {busy=false}
         let candidate=address.trimmingCharacters(in:.whitespacesAndNewlines)
         do {
-            if let account=state.account {
+            if let account=state.account,!authLocked {
                 let _: OK=try await request("session/\(account.id)",server:candidate)
             } else { let _: OK=try await request("health",server:candidate) }
             let previous=state.server,previousAutomatic=state.automaticEndpoint
@@ -208,6 +211,48 @@ enum Vault {
     func register() async {
         guard !busy else { return }; busy=true; defer {busy=false}
         do { if state.account == nil { state.account=try await request("register",body:Data("{}".utf8)); try save() } } catch { self.error="Сервер недоступен: \(error.localizedDescription)" }
+    }
+    func authenticate(username: String,password: String,signup: Bool) async -> Bool {
+        guard !busy else {return false}
+        if signup && state.account == nil {await register();if state.account == nil {return false}}
+        busy=true;defer {busy=false}
+        do {
+            let name=username.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            if let current=state.username,current != name {throw NSError(domain:"auth",code:1,userInfo:[NSLocalizedDescriptionKey:"В этом хранилище уже есть другой аккаунт. Войдите под его логином."])}
+            var payload=["username":name,"password":password]
+            if signup {
+                guard let identity,let account=state.account else {throw URLError(.userAuthenticationRequired)}
+                let plain=try JSONEncoder().encode(IdentityVault(identity:identity.rawRepresentation,name:state.profile.name,peer:state.peer))
+                payload["vault"]=try await Task.detached {try PasswordVault.seal(plain,password:password)}.value
+                payload["mailbox"]=account.id
+            }
+            let reply: LoginReply=try await request(signup ? "auth/signup":"auth/login",body:JSONEncoder().encode(payload))
+            let plain=try await Task.detached {try PasswordVault.open(reply.vault,password:password)}.value
+            let vault=try JSONDecoder().decode(IdentityVault.self,from:plain)
+            let restored=try Curve25519.KeyAgreement.PrivateKey(rawRepresentation:vault.identity)
+            if let current=state.account,current.id != reply.id {throw NSError(domain:"auth",code:2,userInfo:[NSLocalizedDescriptionKey:"В этом устройстве хранится другой адрес. Войдите в связанный с ним аккаунт."])}
+            let query:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"app.tiho.keys",kSecAttrAccount as String:"identity"]
+            let result=SecItemUpdate(query as CFDictionary,[kSecValueData as String:vault.identity] as CFDictionary)
+            guard result==errSecSuccess else {throw NSError(domain:"Keychain",code:Int(result))}
+            let old=state
+            state.account=Account(id:reply.id,token:reply.token);state.username=reply.username
+            if old.account == nil {state.profile.name=vault.name;state.peer=vault.peer}
+            do {try save()} catch {
+                state=old
+                if let previous=identity?.rawRepresentation {_ = SecItemUpdate(query as CFDictionary,[kSecValueData as String:previous] as CFDictionary)}
+                throw error
+            }
+            identity=restored;authLocked=false;UserDefaults.standard.set(false,forKey:"authLocked")
+            return true
+        } catch {self.error="Не удалось войти. "+error.localizedDescription;return false}
+    }
+    func logout() async {
+        guard !busy else {return}
+        busy=true;defer {busy=false}
+        do {
+            let _: OK=try await request("auth/logout",body:Data("{}".utf8))
+            authLocked=true;UserDefaults.standard.set(true,forKey:"authLocked")
+        } catch {self.error="Не удалось завершить сеанс. "+error.localizedDescription}
     }
     var relayAccessKey: String {
         let custom=state.relayAccessKey?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
@@ -302,9 +347,9 @@ enum Vault {
         await task.value
     }
     private func deliverPending() async {
-        guard !previewMode,!busy,Date()>=nextSendAttempt else {return}
+        guard !previewMode,!busy,!authLocked,Date()>=nextSendAttempt else {return}
         // Re-evaluate priority after every piece, so text can pass a large profile upload.
-        while let pending=state.outbox?.min(by:{$0.envelope.body.count<$1.envelope.body.count}) {
+        while !authLocked,!busy,let pending=state.outbox?.min(by:{$0.envelope.body.count<$1.envelope.body.count}) {
             do {
                 let quiet = pending.silent == true || state.messages.contains {$0.id == pending.id && $0.kind == "profile"}
                 let options = quiet ? [URLQueryItem(name:"silent",value:"1")] : []
@@ -371,12 +416,12 @@ enum Vault {
         return UIGraphicsImageRenderer(size:size,format:format).image {_ in image.draw(in:CGRect(origin:.zero,size:size))}.jpegData(compressionQuality:0.72) ?? data
     }
     func poll() async {
-        guard !previewMode,!busy else {return}
+        guard !previewMode,!busy,!authLocked else {return}
         await publishProfileIfNeeded()
         Task {await flushOutbox()}
         guard let account=state.account,let peer=state.peer else {
             do {
-                if let account=state.account {let _: OK=try await request("session/\(account.id)")}
+                if let account=state.account,!authLocked {let _: OK=try await request("session/\(account.id)")}
                 else {let _: OK=try await request("health")}
             } catch {connection="Нет связи · повторим автоматически"}
             return

@@ -6,7 +6,7 @@ mkdir -p "$release_dir"
 release_dir="$(cd "$release_dir" && pwd)"
 build_dir="$(mktemp -d)"
 trap 'rm -rf "$build_dir"' EXIT
-version=0.5.0
+version=0.6.0
 for platform in ios mac; do
     destination='generic/platform=iOS'
     if [ "$platform" = mac ]; then destination='generic/platform=macOS,variant=Mac Catalyst'; fi

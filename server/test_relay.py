@@ -47,6 +47,30 @@ class RelayTests(unittest.TestCase):
         result=self.call('chunk/'+a['id'],{'id':'pieces','index':0,'total':len(pieces),'body':pieces[0]})
         self.assertTrue(result['complete'])
         self.assertEqual(self.call('inbox/'+a['id'],token=a['token'])['messages'],[])
+    def test_password_registration_login_and_revocation(self):
+        a=self.call('register',{})
+        vault=base64.b64encode(os.urandom(128)).decode()
+        signup={'username':'chat_user','password':'correct-password-123','mailbox':a['id'],'vault':vault}
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.call('auth/signup',signup,token='wrong')
+        self.assertEqual(failure.exception.code,401);failure.exception.close()
+        registered=self.call('auth/signup',signup,token=a['token'])
+        self.assertEqual(registered['id'],a['id'])
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.call('auth/signup',signup,token=a['token'])
+        self.assertEqual(failure.exception.code,409);failure.exception.close()
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.call('auth/login',{'username':'chat_user','password':'incorrect-password-123'})
+        self.assertEqual(failure.exception.code,401);failure.exception.close()
+        logged=self.call('auth/login',{'username':'CHAT_USER','password':'correct-password-123'})
+        self.assertEqual(logged['vault'],vault)
+        self.assertTrue(self.call('session/'+a['id'],token=logged['token'])['ok'])
+        self.call('auth/logout',{},token=logged['token'])
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.call('session/'+a['id'],token=logged['token'])
+        self.assertEqual(failure.exception.code,401);failure.exception.close()
+        self.assertTrue(self.call('session/'+a['id'],token=registered['token'])['ok'])
+        self.assertTrue(self.call('session/'+a['id'],token=a['token'])['ok'])
     def test_invalid_ciphertext(self):
         a=self.call('register',{})
         with self.assertRaises(urllib.error.HTTPError) as error: self.call('send/'+a['id'],{'id':'bad','body':'!!!'})

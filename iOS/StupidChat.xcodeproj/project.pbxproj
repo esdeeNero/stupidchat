@@ -15,6 +15,7 @@
 		778795F433EB169133A49925 /* InterfaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23DA86E8D57C731F0D1E6F2B /* InterfaceTests.swift */; };
 		8A50AEF585E5A2C9A9A7945F /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = 187C46A31693B6F1AC2CF31F /* Model.swift */; };
 		8EB5E6E4778B136BCD77E9D9 /* Deployment.swift in Sources */ = {isa = PBXBuildFile; fileRef = C477482062F592B6BFCFD869 /* Deployment.swift */; };
+		93521C5ACD7AABFCC2F04EB5 /* Authentication.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6483FCBF9EA088601A0C0B1 /* Authentication.swift */; };
 		AC9E11A06C2BF71F861AF447 /* DeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2953544F9CD746965461306B /* DeliveryTests.swift */; };
 		F2D7EFF2C8E2A644F474C6FF /* EndpointDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A590E5B5B30977732F271E75 /* EndpointDiscovery.swift */; };
 		F33023F85E9C04204B1708AE /* StupidChatApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F4A9C56C32BF166754C7C0E /* StupidChatApp.swift */; };
@@ -50,6 +51,7 @@
 		A590E5B5B30977732F271E75 /* EndpointDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndpointDiscovery.swift; sourceTree = "<group>"; };
 		B47D8962043F1B7D60D8F1DA /* DiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryTests.swift; sourceTree = "<group>"; };
 		B4885D219ABCC7C0D1BD7991 /* UpgradeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpgradeTests.swift; sourceTree = "<group>"; };
+		B6483FCBF9EA088601A0C0B1 /* Authentication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Authentication.swift; sourceTree = "<group>"; };
 		C11EDD8A718157CFB88C917E /* Connection.example.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Connection.example.plist; sourceTree = "<group>"; };
 		C477482062F592B6BFCFD869 /* Deployment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Deployment.swift; sourceTree = "<group>"; };
 		F2E4FB9AF09153E1D6AB0DA5 /* StupidChatUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = StupidChatUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -60,6 +62,7 @@
 			isa = PBXGroup;
 			children = (
 				9B3FF2E8CA1C5314ED6A0967 /* Assets.xcassets */,
+				B6483FCBF9EA088601A0C0B1 /* Authentication.swift */,
 				C11EDD8A718157CFB88C917E /* Connection.example.plist */,
 				C477482062F592B6BFCFD869 /* Deployment.swift */,
 				A590E5B5B30977732F271E75 /* EndpointDiscovery.swift */,
@@ -259,6 +262,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				93521C5ACD7AABFCC2F04EB5 /* Authentication.swift in Sources */,
 				8EB5E6E4778B136BCD77E9D9 /* Deployment.swift in Sources */,
 				F2D7EFF2C8E2A644F474C6FF /* EndpointDiscovery.swift in Sources */,
 				8A50AEF585E5A2C9A9A7945F /* Model.swift in Sources */,
@@ -381,7 +385,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(PUSH_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Tiho/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = stupidchat;
@@ -393,7 +397,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.5.0;
+				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tiho.privatechat;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = YES;
@@ -408,7 +412,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(PUSH_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Tiho/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = stupidchat;
@@ -420,7 +424,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.5.0;
+				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tiho.privatechat;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = YES;

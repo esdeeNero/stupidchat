@@ -89,10 +89,14 @@ struct RootView: View {
     @Environment(\.scenePhase) var phase
     @State private var selected=1
     var body: some View {
+        Group {
+        if chat.authLocked || chat.state.username == nil {NavigationStack {AuthenticationView()}} else {
         TabView(selection:$selected) {
             ContactsView().tabItem { Label("Контакты",systemImage:"person.crop.circle") }.tag(0)
             ChatListView().tabItem { Label("Чаты",systemImage:"bubble.left.and.bubble.right.fill") }.badge(chat.unreadCount).tag(1)
             SettingsView().tabItem { Label("Настройки",systemImage:"gearshape") }.tag(2)
+        }
+        }
         }
         .alert("stupidchat",isPresented:Binding(get:{!chat.error.isEmpty},set:{if !$0 {chat.error=""}})) {
             Button("Понятно") { chat.error="" }
@@ -402,6 +406,14 @@ struct SettingsView: View {
                         HStack(spacing:16) {Avatar(profile:chat.state.profile,size:66);VStack(alignment:.leading,spacing:5) {Text(chat.state.profile.name).font(.title2.bold());Text(chat.state.profile.bio).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)}}.padding(.vertical,8)
                     }
                 }
+                Section("Аккаунт") {
+                    if let username=chat.state.username {
+                        LabeledContent("Логин",value:username)
+                        Button("Выйти") {Task {await chat.logout()}}.disabled(chat.busy)
+                    } else {
+                        NavigationLink("Создать логин и пароль") {AuthenticationView()}
+                    }
+                }
                 PushSettings()
                 Section {
                     NavigationLink { AppearanceView() } label: {SettingsLabel(title:"Оформление",symbol:"paintpalette.fill",color:accent)}
@@ -412,7 +424,7 @@ struct SettingsView: View {
                 Section {
                     HStack(spacing:14) {
                         Image("StupidLogo").resizable().frame(width:46,height:46).clipShape(RoundedRectangle(cornerRadius:11))
-                        VStack(alignment:.leading,spacing:4) {Text("stupidchat").font(.headline);Text("Версия 0.5.0").font(.caption).foregroundStyle(.secondary)}
+                        VStack(alignment:.leading,spacing:4) {Text("stupidchat").font(.headline);Text("Версия 0.6.0").font(.caption).foregroundStyle(.secondary)}
                     }.padding(.vertical,4)
                     Text("Переписка загружается при открытии приложения.").font(.caption).foregroundStyle(.secondary)
                 }
@@ -491,7 +503,7 @@ struct ConnectionView: View {
                     }
                     Button("Проверить и сохранить") {Task {await configure()}}.disabled(chat.busy)
                     LabeledContent("Состояние",value:chat.connection).font(.caption)
-                    if chat.state.account == nil {Button("Создать мой адрес") {Task {await configure();if chat.error.isEmpty {await chat.register()}}}.disabled(chat.busy)}
+
                     Text("На обоих iPhone нужен один HTTPS-адрес. Сервер на Mac должен оставаться включённым. При смене адреса используйте тот же сервер: ключи и история сохранятся.").font(.caption).foregroundStyle(.secondary)
                 }
                 if !chat.invitation.isEmpty {

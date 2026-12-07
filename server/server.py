@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Opaque relay: bodies and upload/download pieces are ciphertext only."""
+import auth
 import re
 import push
 import base64, hashlib, json, os, secrets, sqlite3, threading, time
@@ -16,6 +17,7 @@ CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, recipient TEXT, body TE
 CREATE TABLE IF NOT EXISTS devices(recipient TEXT PRIMARY KEY, token TEXT);
 CREATE TABLE IF NOT EXISTS chunks(id TEXT, recipient TEXT, idx INTEGER, total INTEGER, body TEXT, created REAL, PRIMARY KEY(id,recipient,idx));
 CREATE TABLE IF NOT EXISTS receipts(id TEXT, recipient TEXT, created REAL, PRIMARY KEY(id,recipient));''')
+    auth.schema(db)
 presence = {}  # Foreground polls only, cleared when the relay restarts.
 def used(db):return db.execute('SELECT (SELECT coalesce(sum(length(body)),0) FROM messages)+(SELECT coalesce(sum(length(body)),0) FROM chunks)').fetchone()[0]
 def dispatch(db,action,ident,method,payload,query,token):
@@ -50,7 +52,7 @@ def dispatch(db,action,ident,method,payload,query,token):
             device=db.execute('SELECT token FROM devices WHERE recipient=?',(ident,)).fetchone()
             if device:push.enqueue(device[0])
         return 200,{'ok':True,'complete':True}
-    if not secrets.compare_digest(account[0],hashlib.sha256(token.encode()).hexdigest()):return 401,{'error':'Unauthorized'}
+    if not auth.valid_token(db,ident,token):return 401,{'error':'Unauthorized'}
     if action=='session' and method=='GET':return 200,{'ok':True}
     download_size=8192 if query.get('small')==['1'] else PIECE
     if action=='inbox' and method=='GET':
@@ -93,8 +95,13 @@ class Handler(BaseHTTPRequestHandler):
             if ACCESS_KEY and path!=['health'] and not secrets.compare_digest(self.headers.get('X-Tiho-Access',''),ACCESS_KEY):return self.reply(401,{'error':'Private relay access required'})
             size=int(self.headers.get('Content-Length',0))
             if not 0<=size<=LIMIT:return self.reply(413,{'error':'Maximum payload 28 MB'})
+            if path[:1]==['auth'] and size>20000:return self.reply(413,{'error':'Auth request too large'})
             payload=json.loads(self.rfile.read(size)) if size else {}
             if not isinstance(payload,dict):return self.reply(400,{'error':'Object expected'})
+            if path[:1]==['auth'] and len(path)==2 and method=='POST':
+                if size>20000:return self.reply(413,{'error':'Auth request too large'})
+                result=auth.handle(path[1],payload,self.headers.get('Authorization','').removeprefix('Bearer '),self.client_address[0],connect,lock)
+                return self.reply(*result)
             with lock,connect() as db:
                 cutoff=time.time()-7*86400
                 for table in ('messages','chunks','receipts'):db.execute('DELETE FROM '+table+' WHERE created < ?',(cutoff,))
