@@ -44,6 +44,7 @@ struct AuthenticationView: View {
     @State private var username=""
     @State private var password=""
     @State private var confirmation=""
+    @State private var validation=""
     var body: some View {
         Form {
             Section {
@@ -52,13 +53,21 @@ struct AuthenticationView: View {
                 SecureField("Пароль · от 12 символов",text:$password).textContentType(signup ? .newPassword:.password)
                 if signup {SecureField("Повторите пароль",text:$confirmation).textContentType(.newPassword)}
                 Button(signup ? "Зарегистрироваться":"Войти") {
+                    let name=username.trimmingCharacters(in:.whitespacesAndNewlines)
+                    guard name.range(of:"^[A-Za-z0-9_]{3,32}$",options:.regularExpression) != nil else {validation="Логин должен содержать 3–32 латинских буквы, цифры или _.";return}
+                    guard (12...128).contains(password.count) else {validation="Введите пароль от 12 до 128 символов. Сейчас: "+String(password.count)+".";return}
+                    guard !signup || password==confirmation else {validation="Пароли не совпадают. Проверьте повтор пароля.";return}
+                    validation=""
                     Task {
                         if await chat.authenticate(username:username,password:password,signup:signup) {
                             password="";confirmation=""
                         }
                     }
-                }.disabled(chat.busy || username.isEmpty || password.count<12 || (signup && password != confirmation))
-                if chat.busy {ProgressView()}
+                }.disabled(chat.busy).buttonStyle(.borderedProminent)
+                Text("Логин: 3–32 латинских буквы, цифры или _. Пароль: 12–128 символов.").font(.caption).foregroundStyle(.secondary)
+                if !validation.isEmpty {Text(validation).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("authValidation")}
+                if chat.busy {ProgressView("Подключаемся…")}
+
             }
             Section {
                 Text("Аккаунт хранится на сервере вашего Mac. Пароль защищает зашифрованную копию ключа для входа на новом устройстве. Сброс забытого пароля пока недоступен.").font(.footnote)

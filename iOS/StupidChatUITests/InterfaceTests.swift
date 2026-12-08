@@ -1,6 +1,21 @@
 import XCTest
 
 final class InterfaceTests: XCTestCase {
+    func testAuthenticationButtonsExplainMissingFields() {
+        let app=XCUIApplication()
+        app.launchArguments=["--ui-preview","--ui-auth-preview","-AppleLanguages","(ru)","-AppleLocale","ru_RU"]
+        app.launch()
+        let login=app.buttons["Войти"]
+        XCTAssertTrue(login.waitForExistence(timeout:10))
+        XCTAssertTrue(login.isEnabled)
+        login.tap()
+        XCTAssertTrue(app.staticTexts["authValidation"].exists)
+        app.segmentedControls.buttons["Регистрация"].tap()
+        let signup=app.buttons["Зарегистрироваться"]
+        XCTAssertTrue(signup.isEnabled)
+        signup.tap()
+        XCTAssertTrue(app.staticTexts["authValidation"].exists)
+    }
     func testChatNavigationSearchAndSettings() {
         let app=XCUIApplication()
         app.launchArguments=["--ui-preview","-AppleLanguages","(ru)","-AppleLocale","ru_RU"]

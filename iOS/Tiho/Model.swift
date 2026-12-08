@@ -66,7 +66,7 @@ enum Vault {
     init(preview: Bool = false) {
         #if DEBUG
         if preview {
-            previewMode=true;authLocked=false;state.username="preview"
+            previewMode=true;authLocked=false;state.username=ProcessInfo.processInfo.arguments.contains("--ui-auth-preview") ? nil:"preview"
             state.profile=Profile(name:"Вы",bio:"stay a little stupid ✦")
             state.remoteProfile=Profile(name:"Алекс",bio:"музыка, ночной город и хорошие люди")
             state.peer=Invite(id:"preview-peer",key:Data(),name:"Алекс")
