@@ -50,7 +50,7 @@ def dispatch(db, action, account, method, payload, query):
     if not first and db.execute("SELECT count(DISTINCT id) FROM profile_uploads WHERE account=?", (account,)).fetchone()[0] >= 8:
         return 429, {"error": "Too many profile uploads"}
     if not existing:
-        used=db.execute("SELECT (SELECT coalesce(sum(length(body)),0) FROM account_profiles)+(SELECT coalesce(sum(length(body)),0) FROM profile_uploads)+(SELECT coalesce(sum(length(body)),0) FROM messages)+(SELECT coalesce(sum(length(body)),0) FROM chunks)").fetchone()[0]
+        used=db.execute("SELECT (SELECT coalesce(sum(length(body)),0) FROM account_profiles)+(SELECT coalesce(sum(length(body)),0) FROM profile_uploads)+(SELECT coalesce(sum(length(body)),0) FROM messages)+(SELECT coalesce(sum(length(body)),0) FROM chunks)+(SELECT coalesce(sum(length(body)),0) FROM account_histories)+(SELECT coalesce(sum(length(body)),0) FROM history_uploads)").fetchone()[0]
         if used+len(body)>256*1024*1024:
             return 429, {"error": "Relay storage quota"}
     db.execute("INSERT OR IGNORE INTO profile_uploads VALUES (?,?,?,?,?,?,?)", (account, mid, base, index, total, body, time.time()))

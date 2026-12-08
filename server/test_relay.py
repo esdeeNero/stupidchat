@@ -12,6 +12,29 @@ class RelayTests(unittest.TestCase):
     def call(path,body=None,token=''):
         req=urllib.request.Request('http://127.0.0.1:18787/'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json','X-Tiho-Access':'test-relay-access'})
         with urllib.request.urlopen(req) as r: return json.load(r)
+    def test_private_history_chunks_conflict_and_profile_isolation(self):
+        a=self.call('register',{});b=self.call('register',{})
+        text=base64.b64encode(os.urandom(18000)).decode()
+        pieces=[text[i:i+8192] for i in range(0,len(text),8192)]
+        for i,piece in enumerate(pieces):
+            result=self.call('historychunk/'+a['id'],{'id':'history','base':0,'index':i,'total':len(pieces),'body':piece},a['token'])
+        self.assertTrue(result['complete'])
+        for action in ('selfhistory','historypiece?revision=1&index=0'):
+            path=action.split('?')[0]+'/'+a['id']+('?' + action.split('?')[1] if '?' in action else '')
+            with self.assertRaises(urllib.error.HTTPError) as failure:self.call(path,token=b['token'])
+            self.assertEqual(failure.exception.code,401);failure.exception.close()
+        info=self.call('selfhistory/'+a['id'],token=a['token'])
+        self.assertEqual(info['revision'],1)
+        restored=''.join(self.call('historypiece/'+a['id']+'?revision=1&index='+str(i),token=a['token'])['body'] for i in range(info['parts']))
+        self.assertEqual(restored,text)
+        self.assertEqual(self.call('selfprofile/'+a['id'],token=a['token'])['revision'],0)
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.call('historychunk/'+a['id'],{'id':'stale','base':0,'index':0,'total':1,'body':pieces[0]},a['token'])
+        self.assertEqual(failure.exception.code,409);failure.exception.close()
+    def test_public_enrollment_needs_no_shared_key(self):
+        req=urllib.request.Request('http://127.0.0.1:18787/register?public=1',data=b'{}')
+        with urllib.request.urlopen(req) as response:account=json.load(response)
+        self.assertTrue(self.call('session/'+account['id'],token=account['token'])['ok'])
     def test_delivery_auth_ack_and_idempotency(self):
         a=self.call('register',{}); b=self.call('register',{})
         envelope={'id':'unique','body':base64.b64encode(os.urandom(64)).decode()}

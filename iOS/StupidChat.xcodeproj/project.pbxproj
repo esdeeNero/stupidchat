@@ -390,7 +390,7 @@
 				CODE_SIGN_ENTITLEMENTS = "$(PUSH_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Mac.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Tiho/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = stupidchat;
@@ -402,7 +402,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.8.0;
+				MARKETING_VERSION = 0.8.1;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tiho.privatechat;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = YES;
@@ -418,7 +418,7 @@
 				CODE_SIGN_ENTITLEMENTS = "$(PUSH_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Mac.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Tiho/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = stupidchat;
@@ -430,7 +430,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.8.0;
+				MARKETING_VERSION = 0.8.1;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tiho.privatechat;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = YES;

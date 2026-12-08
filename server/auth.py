@@ -94,7 +94,8 @@ def handle(path, payload, token, client, connect, lock):
             except ValueError:
                 return 400, {"error":"Invalid encrypted vault"}
             with lock, connect() as db:
-                if not valid_token(db,legacy,proof):
+                original=db.execute("SELECT token FROM accounts WHERE id=?",(legacy,)).fetchone()
+                if not original or not secrets.compare_digest(original[0],hashlib.sha256(proof.encode()).hexdigest()):
                     return 401, {"error":"Не удалось подтвердить владение старым адресом"}
                 owner=db.execute("SELECT username FROM logins WHERE mailbox=?",(legacy,)).fetchone()
                 if owner and owner[0] != username:

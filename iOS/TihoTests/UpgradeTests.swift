@@ -86,6 +86,51 @@ import CryptoKit
         XCTAssertTrue(subsequent,legacy.error)
         XCTAssertEqual(legacy.state.account?.id,oldAddress)
     }
+    func testHistorySyncMergeEditsDeletionAndAttachments() async throws {
+        let first=Chat(),original=Chat().state
+        defer {first.state=original;first.persist();UserDefaults.standard.set(false,forKey:"authLocked")}
+        first.state=State();first.state.server="http://127.0.0.1:18788"
+        first.state.automaticEndpoint=false;first.state.relayAccessKey="upgrade-test"
+        let name="h_"+UUID().uuidString.replacingOccurrences(of:"-",with:"").prefix(20)
+        let created=await first.authenticate(username:name,password:"correct-password-123",signup:true)
+        XCTAssertTrue(created,first.error)
+        let message=Message(text:"Recovered",data:Data(repeating:7,count:24000))
+        first.state.messages=[message]
+        for _ in 0..<8 {await first.syncAccountHistory();if first.state.historyUpload==nil {break}}
+        XCTAssertNotNil(first.state.historyHash)
+        let second=Chat();second.state=State();second.state.server=first.state.server
+        second.state.automaticEndpoint=false;second.state.relayAccessKey="upgrade-test"
+        let logged=await second.authenticate(username:name,password:"correct-password-123",signup:false)
+        XCTAssertTrue(logged,second.error)
+        for _ in 0..<8 {await second.syncAccountHistory();if !second.state.messages.isEmpty {break}}
+        XCTAssertEqual(second.state.messages.first?.data,message.data)
+        second.state.messages[0].text="Edited on Mac";second.state.messages[0].edited=Date().addingTimeInterval(1)
+        first.state.messages.append(Message(text:"New on phone"))
+        await second.syncAccountHistory()
+        for _ in 0..<8 {await first.syncAccountHistory()}
+        XCTAssertEqual(first.state.messages.first(where:{$0.id==message.id})?.text,"Edited on Mac")
+        for _ in 0..<8 {await second.syncAccountHistory()}
+        XCTAssertEqual(second.state.messages.count,2)
+        second.state.messages[0].deleted=true
+        await second.syncAccountHistory()
+        for _ in 0..<8 {await first.syncAccountHistory()}
+        XCTAssertEqual(first.state.messages.filter {$0.deleted==true}.count,1)
+    }
+    func testRecoveryRejectsDeviceWithoutVisibleHistory() async throws {
+        let chat=Chat(),original=Chat().state
+        defer {chat.state=original;chat.persist();UserDefaults.standard.set(false,forKey:"authLocked")}
+        chat.state=State();chat.state.server="http://127.0.0.1:18788"
+        chat.state.automaticEndpoint=false;chat.state.relayAccessKey="upgrade-test"
+        await chat.register()
+        chat.state.messages=[Message(kind:"profile")]
+        // Every archive left by these tests is already bound to a login.
+        XCTAssertNil(try chat.legacyAccount())
+        let before=chat.state.account?.id
+        let success=await chat.authenticate(username:"does_not_exist",password:"correct-password-123",signup:false,recoverLegacy:true)
+        XCTAssertFalse(success)
+        XCTAssertTrue(chat.error.contains("нет прежней переписки"),chat.error)
+        XCTAssertEqual(chat.state.account?.id,before)
+    }
     func testPasswordVaultRejectsWrongPasswordAndTampering() throws {
         let plain=try JSONEncoder().encode(IdentityVault(identity:Data(repeating:7,count:32),name:"Test"))
         let sealed=try PasswordVault.seal(plain,password:"correct-password-123")

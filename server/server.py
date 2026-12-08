@@ -2,6 +2,7 @@
 """Opaque relay: bodies and upload/download pieces are ciphertext only."""
 import directory
 import profile_sync
+import history_sync
 import auth
 import re
 import push
@@ -21,9 +22,11 @@ CREATE TABLE IF NOT EXISTS chunks(id TEXT, recipient TEXT, idx INTEGER, total IN
 CREATE TABLE IF NOT EXISTS receipts(id TEXT, recipient TEXT, created REAL, PRIMARY KEY(id,recipient));''')
     auth.schema(db)
     profile_sync.schema(db)
+    history_sync.schema(db)
     directory.schema(db)
+enroll_attempts = {}
 presence = {}  # Foreground polls only, cleared when the relay restarts.
-def used(db):return db.execute('SELECT (SELECT coalesce(sum(length(body)),0) FROM messages)+(SELECT coalesce(sum(length(body)),0) FROM chunks)+(SELECT coalesce(sum(length(body)),0) FROM account_profiles)+(SELECT coalesce(sum(length(body)),0) FROM profile_uploads)').fetchone()[0]
+def used(db):return db.execute('SELECT (SELECT coalesce(sum(length(body)),0) FROM messages)+(SELECT coalesce(sum(length(body)),0) FROM chunks)+(SELECT coalesce(sum(length(body)),0) FROM account_histories)+(SELECT coalesce(sum(length(body)),0) FROM history_uploads)+(SELECT coalesce(sum(length(body)),0) FROM account_profiles)+(SELECT coalesce(sum(length(body)),0) FROM profile_uploads)').fetchone()[0]
 def dispatch(db,action,ident,method,payload,query,token):
     if action=='lookup' and method=='GET':
         return directory.lookup(db,ident,query,token)
@@ -62,6 +65,8 @@ def dispatch(db,action,ident,method,payload,query,token):
     if action=='directory' and method=='POST':return directory.publish(db,ident,payload.get('key'))
     if action in ('selfprofile','selfpiece','selfchunk'):
         return profile_sync.dispatch(db,action,ident,method,payload,query)
+    if action in ('selfhistory','historypiece','historychunk'):
+        return history_sync.dispatch(db,action,ident,method,payload,query)
     if action=='session' and method=='GET':return 200,{'ok':True}
     download_size=8192 if query.get('small')==['1'] else PIECE
     if action=='inbox' and method=='GET':
@@ -101,7 +106,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed=urlsplit(self.path);path=parsed.path.strip('/').split('/');query=parse_qs(parsed.query)
             query['_device']=self.headers.get('X-Push-Device')
-            if ACCESS_KEY and path not in (['health'],['auth','login'],['auth','recover']) and not secrets.compare_digest(self.headers.get('X-Tiho-Access',''),ACCESS_KEY):
+            public_enroll=path==['register'] and method=='POST' and query.get('public')==['1']
+            if ACCESS_KEY and not public_enroll and path not in (['health'],['auth','login'],['auth','recover']) and not secrets.compare_digest(self.headers.get('X-Tiho-Access',''),ACCESS_KEY):
                 with connect() as db:
                     authorized=auth.token_account(db,self.headers.get('Authorization','').removeprefix('Bearer '))
                 if not authorized:return self.reply(401,{'error':'Private relay access required'})
@@ -119,8 +125,11 @@ class Handler(BaseHTTPRequestHandler):
                 for table in ('messages','chunks','receipts'):db.execute('DELETE FROM '+table+' WHERE created < ?',(cutoff,))
                 if path==['health'] and method=='GET':result=(200,{'ok':True})
                 elif path==['register'] and method=='POST':
-                    if db.execute('SELECT count(*) FROM accounts').fetchone()[0]>=64:result=(429,{'error':'Account limit'})
+                    recent=[t for t in enroll_attempts.get(self.client_address[0],[]) if t>time.time()-3600]
+                    if public_enroll and len(recent)>=5:result=(429,{'error':'Слишком много регистраций. Попробуйте позже.'})
+                    elif db.execute('SELECT count(*) FROM accounts').fetchone()[0]>=64:result=(429,{'error':'Account limit'})
                     else:
+                        if public_enroll:enroll_attempts[self.client_address[0]]=recent+[time.time()]
                         ident=secrets.token_urlsafe(24);token=secrets.token_urlsafe(32)
                         db.execute('INSERT INTO accounts VALUES (?,?)',(ident,hashlib.sha256(token.encode()).hexdigest()));result=(200,{'id':ident,'token':token})
                 elif len(path)==2:result=dispatch(db,path[0],path[1],method,payload,query,self.headers.get('Authorization','').removeprefix('Bearer '))

@@ -62,7 +62,7 @@ struct AuthenticationView: View {
                     guard !signup || password==confirmation else {validation="Пароли не совпадают. Проверьте повтор пароля.";return}
                     validation=""
                     Task {
-                        if await chat.authenticate(username:username,password:password,signup:signup,recoverLegacy:restoreLegacy) {
+                        if await chat.authenticate(username:username,password:password,signup:signup,recoverLegacy:restoreLegacy && legacyCount>0) {
                             password="";confirmation="";dismiss()
                         }
                     }
@@ -78,6 +78,7 @@ struct AuthenticationView: View {
                     Text("Сообщений на этом устройстве: "+String(legacyCount)+". При входе прежний адрес и ключ будут привязаны к вашему логину.").font(.footnote)
                 }
             }
+            if legacyCount==0 {Text("Восстановление недоступно: на этом устройстве нет прежней переписки. Для общего профиля и истории используйте обычный вход.").font(.footnote).foregroundStyle(.secondary)}
             Section {
                 Text("Аккаунт хранится на сервере вашего Mac. Пароль защищает зашифрованную копию ключа для входа на новом устройстве. Сброс забытого пароля пока недоступен.").font(.footnote)
                 NavigationLink("Подключение к серверу") {ConnectionView()}

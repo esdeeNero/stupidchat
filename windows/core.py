@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
 EPOCH = 978307200
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 
 
 def b64(data):
@@ -94,6 +94,7 @@ class Client:
         config=pathlib.Path(__file__).with_name("public-connection.json")
         if config.exists():self.config=json.loads(config.read_text())
         if not self.state["server"]:self.state["server"]=self.config.get("server","")
+        self.locked=bool(self.state.get("locked",not bool(self.state.get("username") and self.state.get("account"))))
 
     def save(self):
         cipher=dpapi(encode(self.state))
@@ -163,7 +164,7 @@ class Client:
         try:
             if signup:
                 if not self.state.get("account"):
-                    self.state["account"]=self.request("register",{})
+                    self.state["account"]=self.request("register",{},query={"public":"1"})
                 if not self.state.get("identity"):
                     self.state["identity"]=b64(X25519PrivateKey.generate().private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption()))
                 payload={"username":username,"password":password,"mailbox":self.state["account"]["id"],
@@ -177,13 +178,13 @@ class Client:
                 archive=self.path.with_name(hashlib.sha256(old.encode()).hexdigest()+".sealed")
                 archive.write_bytes(dpapi(encode(self.state)))
                 self.state={**self.state,"messages":[],"outbox":[],"profile":{"name":restored["name"],"bio":""},"peer":restored.get("peer")}
-                for key in ("profileRevision","profileHash"):self.state.pop(key,None)
+                for key in ("profileRevision","profileHash","historyRevision","historyHash","historyUpload"):self.state.pop(key,None)
             self.state["identity"]=restored["identity"]
             self.state["account"]={"id":reply["id"],"token":reply["token"]}
             self.state["username"]=reply["username"]
             if not old:self.state["peer"]=restored.get("peer")
             self.request("directory/"+reply["id"],{"key":self.public_key()})
-            self.save();self.locked=False
+            self.state["locked"]=False;self.save();self.locked=False
         except Exception:
             self.state=previous
             raise
@@ -263,11 +264,76 @@ class Client:
         self.state["profile"]=snapshot["profile"];self.state["profileRevision"]=info["revision"]
         self.downloads.pop("profile:"+info["id"],None);self.save()
 
+    def history_snapshot(self):
+        messages=[{k:v for k,v in m.items() if k!="delivery"} for m in self.state["messages"]]
+        result={"messages":sorted(messages,key=lambda m:m["id"]),
+                "remoteProfile":self.state.get("remoteProfile",{"name":"Собеседник","bio":"На связи, в своём ритме"})}
+        if self.state.get("peer"):result["peer"]=self.state["peer"]
+        if self.state.get("remoteProfileDate") is not None:result["remoteProfileDate"]=self.state["remoteProfileDate"]
+        return result
+
+    def sync_history(self):
+        account=self.state["account"]["id"]
+        key=HKDF(algorithm=hashes.SHA256(),length=32,salt=b"stupidchat-self-history-v1",info=account.encode()).derive(un64(self.state["identity"]))
+        info=self.request("selfhistory/"+account)
+        revision=info["revision"]
+        if revision<self.state.get("historyRevision",0):raise ValueError("Сервер вернул прежнюю версию истории")
+        digest=lambda value:hashlib.sha256(encode(value)).hexdigest()
+        if revision!=self.state.get("historyRevision",0):
+            self.state.pop("historyUpload",None)
+            if not 1<=info["parts"]<=8192:raise ValueError("Invalid history size")
+            cache_id="history:"+info["id"]
+            for old in list(self.downloads):
+                if old.startswith("history:") and old!=cache_id:self.downloads.pop(old)
+            cache=self.downloads.setdefault(cache_id,{})
+            body=info.get("body","")
+            if not body:
+                for index in [i for i in range(info["parts"]) if i not in cache][:32]:
+                    cache[index]=self.request("historypiece/"+account,query={"revision":revision,"index":index})["body"]
+                if len(cache)!=info["parts"]:return
+                body="".join(cache[i] for i in range(info["parts"]))
+            cipher=un64(body)
+            snapshot=json.loads(ChaCha20Poly1305(key).decrypt(cipher[:12],cipher[12:],info["id"].encode()))
+            peer=snapshot.get("peer")
+            if peer and self.state.get("peer") and peer["id"]!=self.state["peer"]["id"]:
+                raise ValueError("На устройствах выбраны разные собеседники. История сохранена отдельно.")
+            messages={m["id"]:m for m in self.state["messages"]}
+            for incoming in snapshot["messages"]:
+                local=messages.get(incoming["id"])
+                if local is None or (not local.get("deleted") and (incoming.get("deleted") or
+                    incoming.get("edited",incoming["date"])>local.get("edited",local["date"]))):messages[incoming["id"]]=incoming
+            self.state["messages"]=sorted(messages.values(),key=lambda m:(m["date"],m["id"]))
+            if not self.state.get("peer") and peer:self.state["peer"]=peer
+            if snapshot.get("remoteProfileDate",float("-inf"))>self.state.get("remoteProfileDate",float("-inf")):
+                self.state["remoteProfile"]=snapshot["remoteProfile"];self.state["remoteProfileDate"]=snapshot["remoteProfileDate"]
+            self.state["historyRevision"]=revision;self.state["historyHash"]=digest(snapshot)
+            self.downloads.pop(cache_id,None);self.save()
+        snapshot=self.history_snapshot()
+        if not self.state.get("historyUpload"):
+            if not snapshot["messages"] or digest(snapshot)==self.state.get("historyHash"):return
+            mid=str(uuid.uuid4());nonce=os.urandom(12)
+            body=b64(nonce+ChaCha20Poly1305(key).encrypt(nonce,encode(snapshot),mid.encode()))
+            if len(body)>64*1024*1024:raise ValueError("История превышает 64 МБ")
+            self.state["historyUpload"]={"id":mid,"base":revision,"body":body,"hash":digest(snapshot),"next":0}
+            self.save()
+        upload=self.state["historyUpload"];total=(len(upload["body"])+8191)//8192
+        for index in range(upload["next"],min(total,upload["next"]+32)):
+            try:reply=self.request("historychunk/"+account,{"id":upload["id"],"base":upload["base"],"index":index,"total":total,"body":upload["body"][index*8192:(index+1)*8192]})
+            except Exception as error:
+                if isinstance(error.__cause__,urllib.error.HTTPError) and error.__cause__.code==409:self.state.pop("historyUpload",None);self.save()
+                raise
+            if reply["complete"]:
+                self.state["historyRevision"]=reply["revision"];self.state["historyHash"]=upload["hash"]
+                self.state.pop("historyUpload",None);break
+            upload["next"]=index+1
+        self.save()
+
     def poll(self):
         if self.locked:return
         self.discover()
         self.flush_one()
         self.sync_profile()
+        self.sync_history()
         peer=self.state.get("peer")
         if not peer:return
         account=self.state["account"]["id"]
@@ -304,7 +370,7 @@ class Client:
 
     def logout(self):
         self.request("auth/logout",{})
-        self.locked=True
+        self.locked=True;self.state["locked"]=True;self.save()
 
     def fingerprint(self):
         keys=sorted([self.public_key(),self.state["peer"]["key"]])

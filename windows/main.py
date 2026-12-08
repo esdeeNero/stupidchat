@@ -29,7 +29,7 @@ class App:
         self.page="login"
         self.preview_images=[]
         self.client=Client()
-        self.status=tk.StringVar(value="Войдите в аккаунт сервера Mac")
+        self.status=tk.StringVar(value="Войдите в stupidchat")
         style=ttk.Style()
         style.theme_use("clam")
         style.configure(".",font=("Inter",11),background="#172433",foreground="#ecf1f7",fieldbackground="#101923",bordercolor="#31455a")
@@ -41,7 +41,8 @@ class App:
         style.map("Treeview",background=[("selected","#245584")])
         self.body=ttk.Frame(root,padding=24);self.body.pack(fill="both",expand=True)
         ttk.Label(root,textvariable=self.status,padding=10).pack(fill="x")
-        self.show_login()
+        if self.client.locked:self.show_login()
+        else:self.show_chat()
         self.root.after(100,self.drain)
         self.root.after(2000,self.poll)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
@@ -98,26 +99,37 @@ class App:
         self.page="login";self.clear()
         ttk.Label(self.body,text="stupidchat",font=("Inter",30,"bold")).pack(anchor="w",pady=(10,16))
         ttk.Label(self.body,text="Один логин для телефона и компьютера").pack(anchor="w",pady=(0,12))
-        self.server=self.entry("HTTPS-сервер Mac",self.client.state["server"])
-        self.gate=self.entry("Ключ сервера — нужен для новой регистрации",self.client.state.get("accessKey",""),True)
         self.username=self.entry("@логин",self.client.state.get("username",""))
         self.password=self.entry("Пароль · от 12 символов",secret=True)
+        self.password.bind("<Return>",lambda _:self.login(False))
+        self.username.focus_set()
         row=ttk.Frame(self.body);row.pack(fill="x",pady=20)
         ttk.Button(row,text="Войти",command=lambda:self.login(False)).pack(side="left")
         ttk.Button(row,text="Регистрация",command=lambda:self.login(True)).pack(side="left",padx=12)
         ttk.Label(self.body,text="Войдите под тем же логином, что и на iPhone. Пароль хранится только до завершения входа.",wraplength=850).pack(anchor="w")
+        ttk.Button(self.body,text="Настройки подключения",command=self.connection_settings).pack(anchor="w",pady=12)
         ttk.Label(self.body,text="Версия "+VERSION).pack(anchor="w",pady=14)
+
+    def connection_settings(self):
+        dialog=tk.Toplevel(self.root);dialog.title("Настройки подключения");dialog.transient(self.root)
+        dialog.configure(bg="#172433");dialog.geometry("540x240")
+        ttk.Label(dialog,text="Сервер определяется автоматически.",padding=14).pack(anchor="w")
+        ttk.Label(dialog,text="Другой сервер (необязательно)").pack(anchor="w",padx=14)
+        server=ttk.Entry(dialog);server.insert(0,self.client.state["server"]);server.pack(fill="x",padx=14,pady=8)
+        def save():
+            if self.active:return
+            self.client.state["server"]=server.get().strip()
+            self.client.save();dialog.destroy()
+        ttk.Button(dialog,text="Сохранить",command=save).pack(pady=12)
 
     def login(self,signup):
         if self.active:return
-        server=self.server.get().strip();gate=self.gate.get().strip()
         username=self.username.get();password=self.password.get()
         if signup:
             repeated=simpledialog.askstring("Регистрация","Повторите пароль",show="•",parent=self.root)
             if repeated!=password:
                 messagebox.showerror("stupidchat","Пароли не совпадают");return
         def work():
-            self.client.state["server"]=server;self.client.state["accessKey"]=gate
             self.client.login(username,password,signup)
         self.submit(work,lambda _:self.show_chat())
 

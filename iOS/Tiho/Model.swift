@@ -16,7 +16,7 @@ struct CipherPiece: Codable { let id: String; let index: Int; let total: Int; le
 struct ChunkReply: Decodable { let ok: Bool; let complete: Bool }
 struct DownloadPiece: Decodable { let body: String }
 struct Inbox: Codable { let messages: [Envelope]; var peerOnline: Bool? }
-struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>?; var username: String?; var accountProfileHash: String?; var accountProfileRevision: Int?; var accountProfileDirty: Bool?; var accountProfileImported: Bool?; var accountProfileUpload: AccountProfileUpload? }
+struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>?; var username: String?; var accountProfileHash: String?; var accountProfileRevision: Int?; var accountProfileDirty: Bool?; var accountProfileImported: Bool?; var accountProfileUpload: AccountProfileUpload?; var historyRevision: Int?; var historyHash: String?; var historyUpload: AccountProfileUpload? }
 
 enum Vault {
     static func key(_ name: String, create: () -> Data) throws -> Data {
@@ -49,6 +49,8 @@ enum Vault {
     var accountProfileTask: Task<Void,Never>?
     var accountProfileDownloadID: String?
     var accountProfilePieces: [Int:String] = [:]
+    var historyDownloadID: String?
+    var historyPieces: [Int:String] = [:]
     private var polling=false
     private var directoryPublished=false
     @Published private var storedLegacyCount=0
@@ -231,6 +233,10 @@ enum Vault {
         busy=true;defer {busy=false}
         await finishBackgroundWork()
         do {
+            let recoveryCandidate=recoverLegacy && !signup ? try legacyAccount():nil
+            if recoverLegacy && !signup && recoveryCandidate==nil {
+                throw NSError(domain:"recovery",code:1,userInfo:[NSLocalizedDescriptionKey:"На этом устройстве нет прежней переписки для восстановления. Войдите без восстановления."])
+            }
             let name=username.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
             if let current=state.username,current != name,!authLocked {throw NSError(domain:"auth",code:1,userInfo:[NSLocalizedDescriptionKey:"Сначала выйдите из текущего аккаунта."])}
             var payload=["username":name,"password":password]
@@ -243,7 +249,7 @@ enum Vault {
             let wasLegacy=state.username==nil && state.messages.contains(where:{$0.visible})
             var recoveredLegacy=false
             var reply: LoginReply=try await request(signup ? "auth/signup":"auth/login",body:JSONEncoder().encode(payload))
-            if recoverLegacy,!signup,let legacy=try legacyAccount(),let old=legacy.state.account,old.id != reply.id {
+            if recoverLegacy,!signup,let legacy=recoveryCandidate,let old=legacy.state.account,old.id != reply.id {
                 let plain=try JSONEncoder().encode(IdentityVault(identity:legacy.identity,name:legacy.state.profile.name,peer:legacy.state.peer))
                 let replacement=try await Task.detached {try PasswordVault.seal(plain,password:password)}.value
                 let recovery=["username":name,"password":password,"mailbox":old.id,"legacyToken":old.token,"vault":replacement]
@@ -290,6 +296,7 @@ enum Vault {
                 throw error
             }
             storedLegacyCount=(try? legacyAccount()?.state.messages.filter(\.visible).count) ?? 0
+            historyPieces=[:];historyDownloadID=nil
             identity=restored;directoryPublished=false;accountProfilePieces=[:];accountProfileDownloadID=nil;authLocked=false;UserDefaults.standard.set(false,forKey:"authLocked")
             return true
         } catch {self.error="Не удалось войти. "+error.localizedDescription;return false}
@@ -323,7 +330,7 @@ enum Vault {
     }
     func legacyAccount() throws -> LocalAccountArchive? {
         var candidates=[LocalAccountArchive]()
-        if state.username==nil,let identity,state.account != nil,!state.messages.isEmpty {
+        if state.username==nil,let identity,state.account != nil,state.messages.contains(where:{$0.visible}) {
             candidates.append(LocalAccountArchive(state:state,identity:identity.rawRepresentation))
         }
         guard let key=storageKey else {return candidates.first}
@@ -331,7 +338,7 @@ enum Vault {
             where url.lastPathComponent.hasPrefix("account-") && url.pathExtension=="sealed" {
             let plain=try AES.GCM.open(AES.GCM.SealedBox(combined:Data(contentsOf:url)),using:key)
             let archive=try JSONDecoder().decode(LocalAccountArchive.self,from:plain)
-            if archive.state.username==nil,!archive.state.messages.isEmpty {candidates.append(archive)}
+            if archive.state.username==nil,archive.state.messages.contains(where:{$0.visible}) {candidates.append(archive)}
         }
         return candidates.max {a,b in a.state.messages.filter(\.visible).count < b.state.messages.filter(\.visible).count}
     }
@@ -360,9 +367,10 @@ enum Vault {
         let plain=try AES.GCM.open(AES.GCM.SealedBox(combined:Data(contentsOf:url)),using:key)
         return try JSONDecoder().decode(LocalAccountArchive.self,from:plain)
     }
-    func accountProfileKey() throws -> SymmetricKey {
+    func accountProfileKey() throws -> SymmetricKey {try accountSyncKey("stupidchat-self-profile-v1")}
+    func accountSyncKey(_ purpose: String) throws -> SymmetricKey {
         guard let identity,let account=state.account else {throw URLError(.userAuthenticationRequired)}
-        return HKDF<SHA256>.deriveKey(inputKeyMaterial:SymmetricKey(data:identity.rawRepresentation),salt:Data("stupidchat-self-profile-v1".utf8),info:Data(account.id.utf8),outputByteCount:32)
+        return HKDF<SHA256>.deriveKey(inputKeyMaterial:SymmetricKey(data:identity.rawRepresentation),salt:Data(purpose.utf8),info:Data(account.id.utf8),outputByteCount:32)
     }
     var relayAccessKey: String {
         let custom=state.relayAccessKey?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""

@@ -39,6 +39,23 @@ class ProtocolTests(unittest.TestCase):
         client.save=lambda:None
         return client
 
+    def test_history_merges_devices_and_deletion(self):
+        a=self.client();a.state['accessKey']=''
+        a.login('history_user','correct-password-123',True)
+        a.state['messages']=[{'id':'old','text':'Phone','kind':'text','date':100.0,'mine':True,'data':b64(os.urandom(24000))}]
+        a.sync_history()
+        b=self.client();b.state['accessKey']='';b.login('history_user','correct-password-123')
+        for _ in range(8):b.sync_history()
+        self.assertEqual(b.state['messages'][0]['data'],a.state['messages'][0]['data'])
+        b.state['messages'][0].update(text='Mac edit',edited=101.0)
+        a.state['messages'].append({'id':'new','text':'New','kind':'text','date':102.0,'mine':False})
+        b.sync_history()
+        for _ in range(8):a.sync_history();b.sync_history()
+        self.assertEqual(a.state['messages'][0]['text'],'Mac edit')
+        self.assertEqual(len(b.state['messages']),2)
+        b.state['messages'][0]['deleted']=True;b.sync_history()
+        for _ in range(8):a.sync_history()
+        self.assertTrue(a.state['messages'][0]['deleted'])
     def test_crypto_matches_swift_cryptokit_vectors(self):
         vector=json.loads(pathlib.Path(__file__).with_name("swift-vectors.json").read_text())
         a=self.client()
