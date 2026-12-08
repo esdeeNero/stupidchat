@@ -20,7 +20,7 @@ import CryptoKit
         let future=UUID().uuidString
         chat.applyChange(Message(kind:"delete",mine:false,target:future))
         chat.applyChange(Message(text:"late",kind:"edit",mine:false,target:future))
-        XCTAssertEqual(chat.state.pendingChanges?[future]?.kind,"delete")
+        XCTAssertEqual(chat.state.pendingChanges?[(chat.state.peer?.id ?? "")+":"+future]?.kind,"delete")
     }
     func testOutboxPersistsAndResumesAfterNetworkFailure() async throws {
         let chat=Chat(),original=Chat().state

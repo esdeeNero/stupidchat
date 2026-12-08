@@ -93,7 +93,7 @@ struct RootView: View {
         if chat.authLocked || chat.state.username == nil {NavigationStack {AuthenticationView()}} else {
         TabView(selection:$selected) {
             ContactsView().tabItem { Label("Контакты",systemImage:"person.crop.circle") }.tag(0)
-            ChatListView().tabItem { Label("Чаты",systemImage:"bubble.left.and.bubble.right.fill") }.badge(chat.unreadCount).tag(1)
+            ChatListView().tabItem { Label("Чаты",systemImage:"bubble.left.and.bubble.right.fill") }.badge(chat.allPeers.reduce(0) {$0+chat.unread(for:$1)}).tag(1)
             SettingsView().tabItem { Label("Настройки",systemImage:"gearshape") }.tag(2)
         }
         }
@@ -127,24 +127,13 @@ struct ChatListView: View {
                     }
                     Spacer(minLength:0)
                 }.padding(.horizontal,20).padding(.top,8).background(Color(uiColor:.systemBackground))
-                if chat.state.peer == nil { emptyInbox }
+                if chat.allPeers.isEmpty {emptyInbox}
                 else {
                     List {
-                        if chat.state.archived == true {
-                            Button { archives.toggle() } label: {
-                                HStack(spacing:16) {
-                                    Image(systemName:"archivebox.fill").font(.title2).frame(width:56,height:56).foregroundStyle(.white).background(.gray,in:Circle())
-                                    VStack(alignment:.leading,spacing:4) { Text("Архив").font(.headline).foregroundStyle(.primary); Text(chat.state.remoteProfile.name).font(.subheadline).foregroundStyle(.secondary) }
-                                    Spacer(); Image(systemName:archives ? "chevron.up":"chevron.down").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        if visible && (chat.state.archived != true || archives) {
-                            NavigationLink { ConversationView() } label: { ConversationRow() }.accessibilityIdentifier("conversationRow")
-                                .swipeActions(edge:.trailing) { Button { chat.archive(chat.state.archived != true) } label: { Label(chat.state.archived == true ? "Вернуть":"В архив",systemImage:"archivebox") }.tint(accent) }
-                                .contextMenu { Button(chat.state.archived == true ? "Вернуть из архива":"В архив",systemImage:"archivebox") { chat.archive(chat.state.archived != true) } }
-                        } else if chat.state.archived != true {
-                            ContentUnavailableView.search(text:search).listRowSeparator(.hidden)
+                        Button(archives ? "Скрыть архив":"Показать архив") {archives.toggle()}.font(.caption)
+                        ForEach(chat.allPeers.filter {visible($0)},id: \.id) {peer in
+                            NavigationLink {ConversationView(contactID:peer.id)} label: {ConversationRow(peer:peer)}
+                                .accessibilityIdentifier("conversationRow")
                         }
                     }.listStyle(.plain)
                 }
@@ -158,9 +147,11 @@ struct ChatListView: View {
             .sheet(isPresented:$addContact) { NavigationStack {ConnectionView()} }
         }
     }
-    private var visible: Bool {
-        let matches=search.isEmpty || chat.state.remoteProfile.name.localizedCaseInsensitiveContains(search) || chat.state.messages.contains { $0.visible && $0.text.localizedCaseInsensitiveContains(search) }
-        return matches && (filter != "Непрочитанные" || chat.unreadCount>0) && (filter != "Медиа" || chat.state.messages.contains { $0.visible && ["photo","video","voice"].contains($0.kind) })
+    private func visible(_ peer: Invite) -> Bool {
+        let messages=chat.messages(for:peer.id),profile=chat.profile(for:peer)
+        let matches=search.isEmpty || profile.name.localizedCaseInsensitiveContains(search) || messages.contains {$0.visible && $0.text.localizedCaseInsensitiveContains(search)}
+        let archived=chat.state.archivedPeers?.contains(peer.id) == true
+        return matches && (!archived || archives) && (filter != "Непрочитанные" || chat.unread(for:peer)>0) && (filter != "Медиа" || messages.contains {$0.visible && ["photo","video","voice"].contains($0.kind)})
     }
     private var emptyInbox: some View {
         VStack(spacing:18) {
@@ -177,24 +168,27 @@ struct ConversationRow: View {
     @AppStorage("palette") private var palette = Palette.ocean
     private var accent: Color { palette.color }
     @EnvironmentObject var chat: Chat
+    let peer: Invite
+    private var profile: Profile {chat.profile(for:peer)}
+    private var messages: [Message] {chat.messages(for:peer.id)}
     var body: some View {
         HStack(alignment:.top,spacing:12) {
-            Avatar(profile:chat.state.remoteProfile,size:60)
+            Avatar(profile:profile,size:60)
             VStack(alignment:.leading,spacing:7) {
                 HStack {
-                    Text(chat.state.remoteProfile.name).font(.headline).lineLimit(1)
+                    Text(profile.name).font(.headline).lineLimit(1)
                     Spacer()
-                    if let last=chat.state.messages.last(where:{$0.visible}) { Text(last.date,style:.time).font(.caption).foregroundStyle(.secondary) }
+                    if let last=messages.last(where:{$0.visible}) { Text(last.date,style:.time).font(.caption).foregroundStyle(.secondary) }
                 }
                 HStack(alignment:.top) {
                     Text(preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth:.infinity,alignment:.leading)
-                    if chat.unreadCount>0 { Text("\(chat.unreadCount)").font(.caption.bold()).foregroundStyle(.white).padding(.horizontal,7).padding(.vertical,4).background(accent,in:Capsule()) }
+                    if chat.unread(for:peer)>0 { Text("\(chat.unread(for:peer))").font(.caption.bold()).foregroundStyle(.white).padding(.horizontal,7).padding(.vertical,4).background(accent,in:Capsule()) }
                 }
             }.padding(.top,3)
         }.padding(.vertical,6)
     }
     private var preview: String {
-        guard let last=chat.state.messages.last(where:{$0.visible}) else { return "Написать сообщение" }
+        guard let last=messages.last(where:{$0.visible}) else { return "Написать сообщение" }
         let value: String
         switch last.kind { case "photo": value="📷 Фото"; case "video":value="📹 Видео"; case "voice":value="🎤 Голосовое сообщение"; case "profile":value="Профиль обновлён"; default:value=last.text }
         return (last.mine ? "Вы: ":"")+value
@@ -208,11 +202,11 @@ struct ContactsView: View {
         NavigationStack {
             List {
                 Button { add=true } label: { Label("Найти по @логину",systemImage:"person.badge.plus") }
-                if chat.state.peer != nil && (search.isEmpty || chat.state.remoteProfile.name.localizedCaseInsensitiveContains(search)) {
-                    NavigationLink { PeerProfileView() } label: {
-                        HStack(spacing:14) { Avatar(profile:chat.state.remoteProfile); VStack(alignment:.leading,spacing:4) { Text(chat.state.remoteProfile.name).font(.headline); Text(chat.state.remoteProfile.bio).font(.caption).foregroundStyle(.secondary).lineLimit(1) } }
+                ForEach(chat.allPeers.filter {search.isEmpty || chat.profile(for:$0).name.localizedCaseInsensitiveContains(search)},id: \.id) {peer in
+                    NavigationLink {ConversationView(contactID:peer.id)} label: {
+                        HStack(spacing:14) {Avatar(profile:chat.profile(for:peer));VStack(alignment:.leading,spacing:4) {Text(chat.profile(for:peer).name).font(.headline);Text(peer.name).font(.caption).foregroundStyle(.secondary)}}
                     }
-                } else { Text("Контакты появятся после обмена приглашениями.").font(.subheadline).foregroundStyle(.secondary) }
+                }
             }.navigationTitle("Контакты").navigationBarTitleDisplayMode(.inline).searchable(text:$search,prompt:"Поиск")
                 .sheet(isPresented:$add) { NavigationStack {ConnectionView()} }
         }
@@ -240,6 +234,7 @@ struct ConversationView: View {
     @AppStorage("palette") private var palette = Palette.ocean
     private var accent: Color { palette.color }
     @EnvironmentObject var chat: Chat
+    var contactID: String? = nil
     @SwiftUI.State private var text=""
     @SwiftUI.State private var selection: PhotosPickerItem?
     @SwiftUI.State private var filePicker=false
@@ -263,9 +258,9 @@ struct ConversationView: View {
                     ScrollView {
                         LazyVStack(spacing:7) {
                             Label("Сообщения зашифрованы",systemImage:"lock.fill").font(.caption2).foregroundStyle(.secondary).padding(.horizontal,12).padding(.vertical,6).background(.thinMaterial,in:Capsule()).padding(.vertical,14)
-                            if chat.state.messages.isEmpty { Text("Здесь начинается ваш разговор").font(.subheadline).foregroundStyle(.secondary).padding(24) }
+                            if chat.activeMessages.isEmpty { Text("Здесь начинается ваш разговор").font(.subheadline).foregroundStyle(.secondary).padding(24) }
                             ForEach(visibleMessages) { message in
-                                MessageBubble(message:message,replyText:chat.state.messages.first(where:{$0.id==message.replyTo && $0.visible}).map {$0.text.isEmpty ? "Вложение" : $0.text},onPlay:{ if let data=message.data { chat.play(data) } },onVideo:{ openVideo(message) })
+                                MessageBubble(message:message,replyText:chat.activeMessages.first(where:{$0.id==message.replyTo && $0.visible}).map {$0.text.isEmpty ? "Вложение" : $0.text},onPlay:{ if let data=message.data { chat.play(data) } },onVideo:{ openVideo(message) })
                                     .contextMenu {
                                         Button("Ответить",systemImage:"arrowshape.turn.up.left") {reply=message;composing=true}
                                         Button(chat.state.starred?.contains(message.id) == true ? "Убрать из избранного" : "В избранное",systemImage:"star") {chat.toggleStar(message.id)}
@@ -279,8 +274,8 @@ struct ConversationView: View {
                             }
                         }.padding(.horizontal,10).padding(.bottom,12)
                     }.defaultScrollAnchor(.bottom).scrollDismissesKeyboard(.interactively)
-                        .onAppear { if let id=chat.state.messages.last(where:{$0.visible})?.id { proxy.scrollTo(id,anchor:.bottom) }; chat.markRead() }
-                        .onChange(of:chat.state.messages.count) { _,_ in if let id=chat.state.messages.last(where:{$0.visible})?.id { withAnimation {proxy.scrollTo(id,anchor:.bottom)} }; chat.markRead() }
+                        .onAppear { if let id=chat.activeMessages.last(where:{$0.visible})?.id { proxy.scrollTo(id,anchor:.bottom) } }
+                        .onChange(of:chat.activeMessages.count) { _,_ in if let id=chat.activeMessages.last(where:{$0.visible})?.id { withAnimation {proxy.scrollTo(id,anchor:.bottom)} }; chat.markRead() }
                 }
             }
         }
@@ -291,12 +286,12 @@ struct ConversationView: View {
                     .navigationTitle("Редактирование")
                     .toolbar {
                         ToolbarItem(placement:.cancellationAction) {Button("Отмена") {editing=nil}}
-                        ToolbarItem(placement:.confirmationAction) {Button("Сохранить") {Task {if await chat.send(text:replacement,kind:"edit",target:message.id) {editing=nil}}}.disabled(replacement.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
+                        ToolbarItem(placement:.confirmationAction) {Button("Сохранить") {Task {if await chat.send(text:replacement,kind:"edit",target:message.id,expectedPeerID:contactID) {editing=nil}}}.disabled(replacement.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
                     }
             }.presentationDetents([.medium,.large])
         }
         .confirmationDialog("Удалить сообщение у обоих?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),titleVisibility:.visible,presenting:removing) {message in
-            Button("Удалить у обоих",role:.destructive) {Task {await chat.send(kind:"delete",target:message.id)}}
+            Button("Удалить у обоих",role:.destructive) {Task {await chat.send(kind:"delete",target:message.id,expectedPeerID:contactID)}}
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden,for:.tabBar)
@@ -316,16 +311,17 @@ struct ConversationView: View {
         }
         .sheet(isPresented:$profile) { NavigationStack { PeerProfileView() } }
         .sheet(isPresented:$showVideo,onDismiss:{if let preview {try? FileManager.default.removeItem(at:preview)};preview=nil}) { if let preview { VideoPlayer(player:AVPlayer(url:preview)).ignoresSafeArea() } }
-        .onChange(of:selection) { _,item in Task { do { if let data=try await item?.loadTransferable(type:Data.self) { await chat.send(kind:item?.supportedContentTypes.contains(where:{$0.conforms(to:.movie)}) == true ? "video":"photo",data:data) } } catch {chat.error=error.localizedDescription};selection=nil } }
+        .onAppear {if let contactID {_ = chat.selectPeer(contactID)};chat.markRead()}
+        .onChange(of:selection) { _,item in let intendedPeer=chat.state.peer?.id;Task { do { if let data=try await item?.loadTransferable(type:Data.self),chat.state.peer?.id==intendedPeer { await chat.send(kind:item?.supportedContentTypes.contains(where:{$0.conforms(to:.movie)}) == true ? "video":"photo",data:data,expectedPeerID:contactID) } } catch {chat.error=error.localizedDescription};selection=nil } }
         .fileImporter(isPresented:$filePicker,allowedContentTypes:[.image,.movie]) { result in
             do {
                 let url=try result.get();let allowed=url.startAccessingSecurityScopedResource();defer {if allowed {url.stopAccessingSecurityScopedResource()}}
                 let data=try Data(contentsOf:url);let movie=(try? url.resourceValues(forKeys:[.contentTypeKey]).contentType?.conforms(to:.movie)) ?? false
-                Task {await chat.send(kind:movie ? "video":"photo",data:data)}
+                Task {await chat.send(kind:movie ? "video":"photo",data:data,expectedPeerID:contactID)}
             } catch {chat.error=error.localizedDescription}
         }
     }
-    private var visibleMessages: [Message] {chat.state.messages.filter {$0.visible && (!favorites || chat.state.starred?.contains($0.id) == true) && (search.isEmpty || $0.text.localizedCaseInsensitiveContains(search))}}
+    private var visibleMessages: [Message] {chat.activeMessages.filter {$0.visible && (!favorites || chat.state.starred?.contains($0.id) == true) && (search.isEmpty || $0.text.localizedCaseInsensitiveContains(search))}}
     private var composer: some View {
         VStack(spacing:0) {
             if let reply {
@@ -345,7 +341,7 @@ struct ConversationView: View {
                 if text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                     Button {Task {await chat.toggleRecording()}} label: {Image(systemName:chat.recording ? "stop.circle.fill":"mic.fill").font(.system(size:25)).frame(width:34,height:40).foregroundStyle(chat.recording ? .red:accent)}.accessibilityLabel(chat.recording ? "Отправить голосовое":"Записать голосовое")
                 } else {
-                    Button {let value=text;Task {if await chat.send(text:value,replyTo:reply?.id) {text="";reply=nil}}} label: {
+                    Button {let value=text;Task {if await chat.send(text:value,replyTo:reply?.id,expectedPeerID:contactID) {text="";reply=nil}}} label: {
                         if chat.busy {ProgressView().frame(width:34,height:40)} else {Image(systemName:"arrow.up.circle.fill").font(.system(size:34)).frame(height:40)}
                     }.disabled(chat.busy).accessibilityLabel("Отправить сообщение")
                 }
@@ -354,7 +350,7 @@ struct ConversationView: View {
     }
     private func openVideo(_ message: Message) {
         guard let data=message.data else {return}
-        let url=URL.temporaryDirectory.appendingPathComponent("\(message.id).mov")
+        let url=URL.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
         do {try data.write(to:url,options:.completeFileProtection);preview=url;showVideo=true} catch {chat.error=error.localizedDescription}
     }
 }
@@ -516,13 +512,11 @@ struct ConnectionView: View {
                     Button("Найти") {finding=true;Task {found=await chat.findUser(tag);finding=false}}.disabled(finding || tag.isEmpty)
                     if let found {
                         Text(found.name).font(.headline)
-                        if chat.state.peer==nil {
-                            Button("Добавить и написать") {
-                                if let data=try? JSONEncoder().encode(found) {chat.addPeer(data.base64EncodedString())}
-                            }
-                        } else if chat.state.peer?.id==found.id {
-                            NavigationLink("Открыть чат") {ConversationView()}
-                        } else {Text("Сейчас поддерживается один собеседник. Текущий чат сохранён.").font(.caption)}
+                        if chat.allPeers.contains(where:{$0.id==found.id}) {
+                            NavigationLink("Открыть чат") {ConversationView(contactID:found.id)}
+                        } else {
+                            Button("Добавить и написать") {if let data=try? JSONEncoder().encode(found) {chat.addPeer(data.base64EncodedString())}}
+                        }
                     }
                 }
                 Section("Сервер") {
@@ -540,7 +534,7 @@ struct ConnectionView: View {
                 if !chat.invitation.isEmpty {
                     Section("Приглашение") {
                         ShareLink(item:chat.invitation) {Label("Поделиться моим приглашением",systemImage:"square.and.arrow.up")}
-                        if chat.state.peer == nil {
+                        Group {
                             TextField("Приглашение собеседника",text:$invite,axis:.vertical).textInputAutocapitalization(.never).autocorrectionDisabled()
                             Button("Добавить контакт") {chat.addPeer(invite)}.disabled(invite.isEmpty)
                         }
@@ -565,7 +559,7 @@ struct SecurityView: View {
     @EnvironmentObject var chat: Chat
     var body: some View {
         Form {
-            Section {Label("Сквозное шифрование",systemImage:"lock.shield.fill").foregroundStyle(accent);Text("Ключи находятся на устройствах. Сообщения и вложения шифруются до отправки, история хранится зашифрованной.").font(.subheadline)}
+            Section {Label("Сквозное шифрование",systemImage:"lock.shield.fill").foregroundStyle(accent);Text("Для каждого диалога выводится отдельный ключ X25519/HKDF. Сообщения и вложения защищены ChaCha20-Poly1305 до отправки. Проверка ключа контакта запрещает тихую подмену. История и список контактов синхронизируются зашифрованными.").font(.subheadline)}
             if chat.state.peer != nil {
                 Section("Код безопасности") {Text(chat.fingerprint).font(.system(.body,design:.monospaced)).textSelection(.enabled);Text("Сверьте весь код на обоих телефонах лично или голосом. Он должен полностью совпасть.").font(.caption).foregroundStyle(.secondary)}
             }

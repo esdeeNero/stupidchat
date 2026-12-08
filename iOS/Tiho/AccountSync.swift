@@ -35,46 +35,81 @@ struct LocalAccountArchive: Codable {
 
 struct AccountHistorySnapshot: Codable {
     var messages: [Message]
+    var otherMessages: [Message]?
     var peer: Invite?
     var remoteProfile: Profile
     var remoteProfileDate: Date?
+    var contacts: [Invite]?
+    var remoteProfiles: [String:Profile]?
+    var remoteProfileDates: [String:Date]?
 }
 
 extension Chat {
     func historySnapshot() -> AccountHistorySnapshot {
-        AccountHistorySnapshot(messages:state.messages.sorted {$0.id < $1.id},peer:state.peer,
-            remoteProfile:state.remoteProfile,remoteProfileDate:state.remoteProfileDate)
+        migrateChats()
+        return AccountHistorySnapshot(messages:activeMessages.sorted {($0.chatID ?? "")+":"+$0.id < ($1.chatID ?? "")+":"+$1.id},otherMessages:state.messages.filter {$0.chatID != state.peer?.id}.sorted {($0.chatID ?? "")+":"+$0.id < ($1.chatID ?? "")+":"+$1.id},peer:state.peer,
+            remoteProfile:state.remoteProfile,remoteProfileDate:state.remoteProfileDate,contacts:allPeers,remoteProfiles:state.remoteProfiles,remoteProfileDates:state.remoteProfileDates)
     }
     func historyData(_ snapshot: AccountHistorySnapshot) throws -> Data {
         let encoder=JSONEncoder();encoder.outputFormatting = .sortedKeys
         var normalized=snapshot
-        normalized.messages=normalized.messages.sorted {$0.id < $1.id}.map {message in var copy=message;copy.delivery=nil;return copy}
+        normalized.messages=normalized.messages.sorted {($0.chatID ?? "")+":"+$0.id < ($1.chatID ?? "")+":"+$1.id}.map {message in var copy=message;copy.delivery=nil;return copy}
+        normalized.otherMessages=normalized.otherMessages?.sorted {($0.chatID ?? "")+":"+$0.id < ($1.chatID ?? "")+":"+$1.id}.map {message in var copy=message;copy.delivery=nil;return copy}
         return try encoder.encode(normalized)
     }
     func historyDigest(_ snapshot: AccountHistorySnapshot) throws -> String {
-        SHA256.hash(data:try historyData(snapshot)).map {String(format:"%02x",$0)}.joined()
+        var canonical=snapshot
+        canonical.messages=snapshot.messages+(snapshot.otherMessages ?? [])
+        canonical.otherMessages=nil;canonical.peer=nil
+        canonical.contacts=canonical.contacts?.map {Invite(id:$0.id,key:$0.key,name:"")}.sorted {$0.id < $1.id}
+        canonical.remoteProfile=Profile();canonical.remoteProfileDate=nil
+        return SHA256.hash(data:try historyData(canonical)).map {String(format:"%02x",$0)}.joined()
     }
     func mergeHistory(_ remote: AccountHistorySnapshot) throws {
-        if let local=state.peer,let peer=remote.peer,local.id != peer.id {
-            throw NSError(domain:"history",code:1,userInfo:[NSLocalizedDescriptionKey:"На устройствах выбраны разные собеседники. История сохранена отдельно."])
+        migrateChats()
+        var contacts=remote.contacts ?? []
+        if let peer=remote.peer,!contacts.contains(where:{$0.id==peer.id}) {contacts.append(peer)}
+        // Validate every pinned key before changing any contact or message.
+        for peer in contacts {
+            try validatePeerKey(peer)
+            if let known=allPeers.first(where:{$0.id==peer.id}),known.key != peer.key {
+                throw NSError(domain:"security",code:1,userInfo:[NSLocalizedDescriptionKey:"Синхронизация остановлена: изменился ключ контакта."])
+            }
         }
-        var merged=Dictionary(state.messages.map {($0.id,$0)},uniquingKeysWith: {a,_ in a})
-        for incoming in remote.messages {
-            if let local=merged[incoming.id] {
-                // Deletions are permanent; newer edits win independently of download order.
+        for peer in contacts {try rememberPeer(peer)}
+        func messageKey(_ message: Message) -> String {(message.chatID ?? "__unassigned__")+":"+message.id}
+        var merged=Dictionary(state.messages.map {(messageKey($0),$0)},uniquingKeysWith: {a,_ in a})
+        for var incoming in remote.messages+(remote.otherMessages ?? []) {
+            if incoming.chatID==nil {incoming.chatID=remote.peer?.id ?? "__unassigned__"}
+            let key=messageKey(incoming)
+            if let local=merged[key] {
+                guard local.mine==incoming.mine else {continue}
                 if incoming.deleted == true && local.deleted != true ||
-                   (local.deleted != true && (incoming.edited ?? incoming.date) > (local.edited ?? local.date)) {
-                    merged[incoming.id]=incoming
-                }
-            } else {merged[incoming.id]=incoming}
+                   (local.deleted != true && (incoming.edited ?? incoming.date) > (local.edited ?? local.date)) {merged[key]=incoming}
+            } else {merged[key]=incoming}
         }
         state.messages=merged.values.sorted {$0.date == $1.date ? $0.id < $1.id:$0.date < $1.date}
-        if state.peer==nil {state.peer=remote.peer}
-        if (remote.remoteProfileDate ?? .distantPast) > (state.remoteProfileDate ?? .distantPast) {
-            state.remoteProfile=remote.remoteProfile;state.remoteProfileDate=remote.remoteProfileDate
+        if state.peer==nil {state.peer=remote.peer ?? allPeers.first}
+        var profiles=remote.remoteProfiles ?? [:],dates=remote.remoteProfileDates ?? [:]
+        if let peer=remote.peer,let date=remote.remoteProfileDate {profiles[peer.id]=remote.remoteProfile;dates[peer.id]=date}
+        for (id,profile) in profiles where allPeers.contains(where:{$0.id==id}) {
+            if state.remoteProfiles?[id]==nil || (dates[id] ?? .distantPast) > (state.remoteProfileDates?[id] ?? .distantPast) {
+                state.remoteProfiles?[id]=profile
+                if let date=dates[id] {state.remoteProfileDates?[id]=date}
+            }
         }
+        if let id=state.peer?.id {state.remoteProfile=state.remoteProfiles?[id] ?? Profile(name:state.peer!.name);state.remoteProfileDate=state.remoteProfileDates?[id]}
     }
     func syncAccountHistory() async {
+        if let running=historyTask {await running.value;return}
+        let task=Task { @MainActor in
+            defer {self.historyTask=nil}
+            await self.performAccountHistorySync()
+        }
+        historyTask=task
+        await task.value
+    }
+    private func performAccountHistorySync() async {
         guard !busy,!authLocked,let account=state.account,state.username != nil else {return}
         do {
             let info: AccountProfileInfo=try await request("selfhistory/\(account.id)")
@@ -107,7 +142,7 @@ extension Chat {
             let snapshot=historySnapshot(),hash=try historyDigest(historySnapshot())
             guard state.historyUpload != nil || hash != state.historyHash else {return}
             // An empty new device must download before it can publish anything.
-            guard !snapshot.messages.isEmpty || info.revision>0 else {return}
+            guard !snapshot.messages.isEmpty || snapshot.otherMessages?.isEmpty == false || info.revision>0 else {return}
             if state.historyUpload==nil {
                 let id=UUID().uuidString
                 let plain=try historyData(snapshot)

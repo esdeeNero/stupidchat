@@ -28,6 +28,15 @@ try {
  assert.ok(bob.state.messages.some(m=>m.text==='Привет из PWA!'));
  await bob.queue('Привет! Теперь и в браузере ✦');await bob.flush();await page.locator('#messages').getByText('Привет! Теперь и в браузере ✦',{exact:true}).waitFor();
  await page.reload();await page.locator('#chat').waitFor({state:'visible'});await page.locator('#messages').getByText('Привет из PWA!',{exact:true}).waitFor();
+ const carol=new Client({load:async()=>null,save:async()=>{}},null);carol.state.server=api;await carol.login('browser_carol','correct-password-123',true);await carol.addPeer(await carol.lookup('browser_alice'));
+ await page.fill('#tag','@browser_carol');await page.locator('#search-form button').click();await page.waitForFunction(()=>document.querySelector('#header-name').textContent.includes('browser_carol'));
+ assert.equal(await page.locator('#messages').getByText('Привет из PWA!',{exact:true}).count(),0);
+ await page.fill('#message','Только для Carol');await page.locator('#composer button[type=submit]').click();
+ for(let i=0;i<30;i++){await carol.inbox();if(carol.activeMessages().some(m=>m.text==='Только для Carol'))break;await page.waitForTimeout(500);}
+ assert.ok(carol.activeMessages().some(m=>m.text==='Только для Carol'));assert.ok(!bob.state.messages.some(m=>m.text==='Только для Carol'));
+ await page.locator('#peer-list [data-chat-id="'+bob.state.account.id+'"]').click();await page.locator('#messages').getByText('Привет из PWA!',{exact:true}).waitFor();
+ assert.equal(await page.locator('#messages').getByText('Только для Carol',{exact:true}).count(),0);
+
  await page.screenshot({path:output+'/stupidchat-pwa-desktop.png'});
  await page.setViewportSize({width:390,height:844});await page.waitForFunction(()=>document.querySelector('#composer').getBoundingClientRect().bottom<=innerHeight+1);await page.waitForTimeout(200);await page.screenshot({path:output+'/stupidchat-pwa-mobile.png'});
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);

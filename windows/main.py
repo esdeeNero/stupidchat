@@ -145,6 +145,8 @@ class App:
         self.tag=ttk.Entry(search);self.tag.pack(side="left",fill="x",expand=True)
         self.tag.insert(0,"@")
         ttk.Button(search,text="Найти человека",command=self.find).pack(side="right",padx=(8,0))
+        self.chat_picker=ttk.Combobox(self.body,state="readonly")
+        self.chat_picker.pack(fill="x",pady=(0,8));self.chat_picker.bind("<<ComboboxSelected>>",self.select_chat)
         self.peer_label=ttk.Label(self.body,text="",font=("Inter",13,"bold"));self.peer_label.pack(anchor="w",pady=8)
         frame=ttk.Frame(self.body);frame.pack(fill="both",expand=True)
         self.messages=ttk.Treeview(frame,columns=("author","text","time"),show="headings",selectmode="browse")
@@ -170,7 +172,10 @@ class App:
         peer=state.get("remoteProfile") or state.get("peer") or {}
         online=" · в сети" if self.client.online else ""
         self.peer_label.configure(text=peer.get("name","Найдите собеседника по @логину")+online)
-        visible=[m for m in state["messages"] if m["kind"]!="profile" and not m.get("deleted")]
+        peers=self.client.peers();self.chat_ids=[p["id"] for p in peers]
+        self.chat_picker["values"]=[(state.get("remoteProfiles",{}).get(p["id"],{}).get("name") or p["name"]) for p in peers]
+        if state.get("peer") and state["peer"]["id"] in self.chat_ids:self.chat_picker.current(self.chat_ids.index(state["peer"]["id"]))
+        visible=[m for m in self.client.active_messages() if m["kind"]!="profile" and not m.get("deleted")]
         signature=json.dumps(visible,sort_keys=True)
         if signature==self.signature:return
         self.signature=signature
@@ -185,6 +190,16 @@ class App:
             self.messages.insert("","end",iid=m["id"],values=("Вы" if m["mine"] else peer.get("name","Собеседник"),value,stamp))
         if selected and selected[0] in self.visible:self.messages.selection_set(selected[0])
         if visible:self.messages.see(visible[-1]["id"])
+
+    def select_chat(self,_=None):
+        index=self.chat_picker.current()
+        if not 0<=index<len(self.chat_ids):return
+        ident=self.chat_ids[index]
+        if self.active:
+            self.refresh_chat();return
+        def selected(_):
+            self.text.delete(0,"end");self.signature=None;self.refresh_chat()
+        self.submit(lambda:self.client.select_peer(ident),selected)
 
     def find(self):
         tag=self.tag.get()

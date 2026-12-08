@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import time
@@ -18,7 +19,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
 EPOCH = 978307200
-VERSION = "0.8.2"
+VERSION = "0.10.0"
 
 
 def b64(data):
@@ -86,6 +87,7 @@ class Client:
         self.locked=True
         self.online=None
         self.downloads={}
+        self.peer_keys={}
         self.discovery_attempt=0
         self.discovery_time=self.state.get("endpointIssued",0)
         if load and self.path.exists():
@@ -94,9 +96,11 @@ class Client:
         config=pathlib.Path(__file__).with_name("public-connection.json")
         if config.exists():self.config=json.loads(config.read_text())
         if not self.state["server"]:self.state["server"]=self.config.get("server","")
+        self.migrate_chats()
         self.locked=bool(self.state.get("locked",not bool(self.state.get("username") and self.state.get("account"))))
 
     def save(self):
+        self.migrate_chats()
         cipher=dpapi(encode(self.state))
         self.path.parent.mkdir(parents=True,exist_ok=True)
         fd,temp=tempfile.mkstemp(dir=self.path.parent,prefix=".account-")
@@ -170,7 +174,7 @@ class Client:
         try:
             if signup:
                 if not self.state.get("account"):
-                    self.state["account"]=self.request("register",{},query={"public":"1"})
+                    self.state["account"]=self.request("register",{},query=None if self.state.get("accessKey") else {"public":"1"})
                 if not self.state.get("identity"):
                     self.state["identity"]=b64(X25519PrivateKey.generate().private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption()))
                 payload={"username":username,"password":password,"mailbox":self.state["account"]["id"],
@@ -183,12 +187,13 @@ class Client:
                 # Preserve the old account in an independently protected local file.
                 archive=self.path.with_name(hashlib.sha256(old.encode()).hexdigest()+".sealed")
                 archive.write_bytes(dpapi(encode(self.state)))
-                self.state={**self.state,"messages":[],"outbox":[],"profile":{"name":restored["name"],"bio":""},"peer":restored.get("peer")}
+                self.state=json.loads(dpapi(self.path.with_name(hashlib.sha256(reply["id"].encode()).hexdigest()+".sealed").read_bytes(),True)) if self.path.with_name(hashlib.sha256(reply["id"].encode()).hexdigest()+".sealed").exists() else {"server":self.state["server"],"accessKey":self.state.get("accessKey",""),"discovered":self.state.get("discovered"),"messages":[],"outbox":[],"profile":{"name":restored["name"],"bio":""},"peer":restored.get("peer")}
                 for key in ("profileRevision","profileHash","historyRevision","historyHash","historyUpload"):self.state.pop(key,None)
             self.state["identity"]=restored["identity"]
             self.state["account"]={"id":reply["id"],"token":reply["token"]}
             self.state["username"]=reply["username"]
             if not old:self.state["peer"]=restored.get("peer")
+            self.migrate_chats();self.peer_keys.clear()
             self.request("directory/"+reply["id"],{"key":self.public_key()})
             self.state["locked"]=False;self.save();self.locked=False
         except Exception:
@@ -198,59 +203,107 @@ class Client:
     def lookup(self, tag):
         return self.request("lookup/"+urllib.parse.quote(tag.strip().lower().lstrip("@")),query={"account":self.state["account"]["id"]})
 
-    def add_peer(self, user):
-        current=self.state.get("peer")
-        if current and current["id"]!=user["id"]:raise ValueError("В этой версии поддерживается один активный собеседник.")
-        if user["id"]==self.state["account"]["id"]:raise ValueError("Это ваш аккаунт.")
-        self.state["peer"]=user;self.save()
-
-    def shared_key(self):
+    def peers(self):
+        peers=list(self.state.get("contacts",[]))
         peer=self.state.get("peer")
+        if peer and not any(p["id"]==peer["id"] for p in peers):peers.append(peer)
+        return sorted(peers,key=lambda p:p["id"])
+
+    def migrate_chats(self):
+        self.state.setdefault("contacts",[])
+        peer=self.state.get("peer")
+        if peer and not any(p["id"]==peer["id"] for p in self.state["contacts"]):self.state["contacts"].append(peer)
+        for message in self.state["messages"]:message.setdefault("chatID",peer["id"] if peer else "__unassigned__")
+        self.state.setdefault("remoteProfiles",{});self.state.setdefault("remoteProfileDates",{})
+        if peer:
+            self.state["remoteProfiles"][peer["id"]]=self.state.get("remoteProfile",{"name":peer["name"],"bio":""})
+            if self.state.get("remoteProfileDate") is not None:self.state["remoteProfileDates"][peer["id"]]=self.state["remoteProfileDate"]
+        changes={}
+        for event in self.state.get("changes",{}).values():
+            event.setdefault("chatID",peer["id"] if peer else "__unassigned__")
+            changes[event["chatID"]+":"+event["target"]]=event
+        self.state["changes"]=changes
+
+    def active_messages(self,ident=None):
+        ident=ident or (self.state.get("peer") or {}).get("id")
+        return [m for m in self.state["messages"] if m.get("chatID",(self.state.get("peer") or {}).get("id"))==ident]
+
+    def validate_peer(self,user):
+        if user["id"]==self.state["account"]["id"] or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}",user["id"]) or len(un64(user["key"]))!=32:raise ValueError("Недопустимый контакт")
+        self.shared_key(user)
+        existing=next((p for p in self.peers() if p["id"]==user["id"]),None)
+        if existing and existing["key"]!=user["key"]:raise ValueError("Ключ контакта изменился. Контакт не заменён. Сверьте код безопасности.")
+
+    def add_peer(self, user):
+        self.validate_peer(user);self.migrate_chats()
+        if not any(p["id"]==user["id"] for p in self.peers()):
+            if len(self.peers())>=256:raise ValueError("Достигнут предел 256 контактов")
+            self.state["contacts"].append(user)
+        self.select_peer(user["id"])
+
+    def select_peer(self,ident):
+        self.migrate_chats();peer=next(p for p in self.peers() if p["id"]==ident)
+        self.state["peer"]=peer;self.state["remoteProfile"]=self.state["remoteProfiles"].get(ident,{"name":peer["name"],"bio":""})
+        self.state["remoteProfileDate"]=self.state["remoteProfileDates"].get(ident)
+        self.online=None;self.save()
+
+    def shared_key(self,peer=None):
+        peer=peer or self.state.get("peer")
         if not peer:raise ValueError("Сначала найдите собеседника по @логину.")
-        secret=X25519PrivateKey.from_private_bytes(un64(self.state["identity"])).exchange(X25519PublicKey.from_public_bytes(un64(peer["key"])))
-        context=":".join(sorted([self.state["account"]["id"],peer["id"]])).encode()
-        return HKDF(algorithm=hashes.SHA256(),length=32,salt=b"Tiho-v1",info=context).derive(secret)
+        cache=(self.state["identity"],self.state["account"]["id"],peer["id"],peer["key"])
+        if cache not in self.peer_keys:
+            secret=X25519PrivateKey.from_private_bytes(un64(self.state["identity"])).exchange(X25519PublicKey.from_public_bytes(un64(peer["key"])))
+            context=":".join(sorted([self.state["account"]["id"],peer["id"]])).encode()
+            self.peer_keys[cache]=HKDF(algorithm=hashes.SHA256(),length=32,salt=b"Tiho-v1",info=context).derive(secret)
+        return self.peer_keys[cache]
 
     def queue(self,text="",kind="text",data=None,target=None):
+        if not self.state.get("peer"):raise ValueError("Сначала найдите собеседника")
         mid=str(uuid.uuid4()).upper()
-        message={"id":mid,"text":text,"kind":kind,"date":time.time()-EPOCH,"mine":True}
+        message={"id":mid,"text":text,"kind":kind,"date":time.time()-EPOCH,"mine":True,"chatID":self.state["peer"]["id"]}
         if data is not None:
             if len(data)>18*1024*1024:raise ValueError("Вложение больше 18 МБ.")
             message["data"]=b64(data)
-        if target:message["target"]=target
+        if kind=="profile":message["profile"]=self.state["profile"]
+        if target:
+            if not any(m["id"]==target and m["mine"] and not m.get("deleted") and (kind=="delete" or (kind=="edit" and m["kind"]=="text" and text.strip())) for m in self.active_messages()):raise ValueError("Можно изменять только свои сообщения этого чата")
+            message["target"]=target
         nonce=os.urandom(12)
         body=b64(nonce+ChaCha20Poly1305(self.shared_key()).encrypt(nonce,encode(message),mid.encode()))
-        self.state["outbox"].append({"recipient":self.state["peer"]["id"],"id":mid,"body":body,"next":0})
+        self.state["outbox"].append({"recipient":self.state["peer"]["id"],"id":mid,"body":body,"next":0,"silent":bool(target) or kind=="profile"})
         if target:self.apply(message)
-        else:self.state["messages"].append({**message,"delivery":"pending"})
+        else:self.state["messages"].append({k:v for k,v in {**message,"delivery":"pending"}.items() if k!="profile"})
         self.save()
 
     def apply(self,message):
         for old in self.state["messages"]:
-            if old["id"]==message.get("target") and old["mine"]==message["mine"]:
+            if old["id"]==message.get("target") and old.get("chatID",self.state["peer"]["id"])==message.get("chatID",self.state["peer"]["id"]) and old["mine"]==message["mine"]:
                 if message["kind"]=="delete":old.update(deleted=True,text="",data=None)
-                elif not old.get("deleted") and message["date"]>=old.get("edited",0):old.update(text=message["text"],edited=message["date"])
+                elif message["kind"]=="edit" and old["kind"]=="text" and not old.get("deleted") and message["date"]>=old.get("edited",0):old.update(text=message["text"],edited=message["date"])
                 return
-        self.state.setdefault("changes",{})[message["target"]]=message
+        changes=self.state.setdefault("changes",{});key=message.get("chatID",self.state["peer"]["id"])+":"+message["target"]
+        previous=changes.get(key)
+        if not previous or (previous["kind"]!="delete" and (message["kind"]=="delete" or message["date"]>previous["date"])):changes[key]=message
 
     def flush_one(self):
         pending=self.state["outbox"]
         if not pending:return
         item=min(pending,key=lambda x:len(x["body"]))
         body=item["body"]
+        query={"silent":"1"} if item.get("silent") else None
         if len(body)<=8192:
-            self.request("send/"+item["recipient"],{"id":item["id"],"body":body})
+            self.request("send/"+item["recipient"],{"id":item["id"],"body":body},query=query)
             complete=True
         else:
             total=(len(body)+8191)//8192
             index=min(item["next"],total-1)
-            reply=self.request("chunk/"+item["recipient"],{"id":item["id"],"index":index,"total":total,"body":body[index*8192:(index+1)*8192]})
+            reply=self.request("chunk/"+item["recipient"],{"id":item["id"],"index":index,"total":total,"body":body[index*8192:(index+1)*8192]},query=query)
             complete=reply["complete"]
             item["next"]=(index+1)%total
         if complete:
             pending.remove(item)
             for message in self.state["messages"]:
-                if message["id"]==item["id"]:message.pop("delivery",None)
+                if message["id"]==item["id"] and message.get("chatID")==item["recipient"] and message["mine"]:message.pop("delivery",None)
         self.save()
 
     def sync_profile(self):
@@ -271,9 +324,11 @@ class Client:
         self.downloads.pop("profile:"+info["id"],None);self.save()
 
     def history_snapshot(self):
+        self.migrate_chats()
         messages=[{k:v for k,v in m.items() if k!="delivery"} for m in self.state["messages"]]
-        result={"messages":sorted(messages,key=lambda m:m["id"]),
-                "remoteProfile":self.state.get("remoteProfile",{"name":"Собеседник","bio":"На связи, в своём ритме"})}
+        active=(self.state.get("peer") or {}).get("id")
+        result={"messages":sorted([m for m in messages if m.get("chatID")==active],key=lambda m:(m.get("chatID",""),m["id"])),"otherMessages":sorted([m for m in messages if m.get("chatID")!=active],key=lambda m:(m.get("chatID",""),m["id"])),
+                "remoteProfile":self.state.get("remoteProfile",{"name":"Собеседник","bio":"На связи, в своём ритме"}),"contacts":self.peers(),"remoteProfiles":self.state["remoteProfiles"],"remoteProfileDates":self.state["remoteProfileDates"]}
         if self.state.get("peer"):result["peer"]=self.state["peer"]
         if self.state.get("remoteProfileDate") is not None:result["remoteProfileDate"]=self.state["remoteProfileDate"]
         return result
@@ -284,7 +339,11 @@ class Client:
         info=self.request("selfhistory/"+account)
         revision=info["revision"]
         if revision<self.state.get("historyRevision",0):raise ValueError("Сервер вернул прежнюю версию истории")
-        digest=lambda value:hashlib.sha256(encode(value)).hexdigest()
+        def digest(value):
+            canonical={**value,"messages":sorted(value["messages"]+value.get("otherMessages",[]),key=lambda m:(m.get("chatID",""),m["id"])),"remoteProfile":{"name":"Я","bio":"На связи, в своём ритме"}}
+            if "contacts" in canonical:canonical["contacts"]=sorted([{"id":p["id"],"key":p["key"],"name":""} for p in canonical["contacts"]],key=lambda p:p["id"])
+            for field in ("peer","otherMessages","remoteProfileDate"):canonical.pop(field,None)
+            return hashlib.sha256(json.dumps(canonical,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
         if revision!=self.state.get("historyRevision",0):
             self.state.pop("historyUpload",None)
             if not 1<=info["parts"]<=8192:raise ValueError("Invalid history size")
@@ -300,23 +359,35 @@ class Client:
                 body="".join(cache[i] for i in range(info["parts"]))
             cipher=un64(body)
             snapshot=json.loads(ChaCha20Poly1305(key).decrypt(cipher[:12],cipher[12:],info["id"].encode()))
-            peer=snapshot.get("peer")
-            if peer and self.state.get("peer") and peer["id"]!=self.state["peer"]["id"]:
-                raise ValueError("На устройствах выбраны разные собеседники. История сохранена отдельно.")
-            messages={m["id"]:m for m in self.state["messages"]}
-            for incoming in snapshot["messages"]:
-                local=messages.get(incoming["id"])
-                if local is None or (not local.get("deleted") and (incoming.get("deleted") or
-                    incoming.get("edited",incoming["date"])>local.get("edited",local["date"]))):messages[incoming["id"]]=incoming
+            self.migrate_chats()
+            contacts=list(snapshot.get("contacts",[]));peer=snapshot.get("peer")
+            if peer and not any(p["id"]==peer["id"] for p in contacts):contacts.append(peer)
+            for contact in contacts:self.validate_peer(contact)
+            if len({p["id"] for p in self.peers()+contacts})>256:raise ValueError("Достигнут предел 256 контактов")
+            for contact in contacts:
+                if not any(p["id"]==contact["id"] for p in self.peers()):self.state["contacts"].append(contact)
+            message_key=lambda m:(m.get("chatID","__unassigned__"),m["id"])
+            messages={message_key(m):m for m in self.state["messages"]}
+            for original in snapshot["messages"]+snapshot.get("otherMessages",[]):
+                incoming={**original,"chatID":original.get("chatID") or (peer["id"] if peer else "__unassigned__")}
+                local=messages.get(message_key(incoming))
+                if local and local["mine"]!=incoming["mine"]:continue
+                if local is None or (not local.get("deleted") and (incoming.get("deleted") or incoming.get("edited",incoming["date"])>local.get("edited",local["date"]))):messages[message_key(incoming)]=incoming
             self.state["messages"]=sorted(messages.values(),key=lambda m:(m["date"],m["id"]))
-            if not self.state.get("peer") and peer:self.state["peer"]=peer
-            if snapshot.get("remoteProfileDate",float("-inf"))>self.state.get("remoteProfileDate",float("-inf")):
-                self.state["remoteProfile"]=snapshot["remoteProfile"];self.state["remoteProfileDate"]=snapshot["remoteProfileDate"]
+            if not self.state.get("peer"):self.state["peer"]=peer or (self.peers()[0] if self.peers() else None)
+            profiles=dict(snapshot.get("remoteProfiles",{}));dates=dict(snapshot.get("remoteProfileDates",{}))
+            if peer and snapshot.get("remoteProfileDate") is not None:profiles[peer["id"]]=snapshot["remoteProfile"];dates[peer["id"]]=snapshot["remoteProfileDate"]
+            for ident,profile in profiles.items():
+                if any(p["id"]==ident for p in self.peers()) and (ident not in self.state["remoteProfiles"] or dates.get(ident,float("-inf"))>self.state["remoteProfileDates"].get(ident,float("-inf"))):
+                    self.state["remoteProfiles"][ident]=profile
+                    if ident in dates:self.state["remoteProfileDates"][ident]=dates[ident]
+            if self.state.get("peer"):
+                ident=self.state["peer"]["id"];self.state["remoteProfile"]=self.state["remoteProfiles"].get(ident,{"name":self.state["peer"]["name"],"bio":""});self.state["remoteProfileDate"]=self.state["remoteProfileDates"].get(ident)
             self.state["historyRevision"]=revision;self.state["historyHash"]=digest(snapshot)
             self.downloads.pop(cache_id,None);self.save()
         snapshot=self.history_snapshot()
         if not self.state.get("historyUpload"):
-            if not snapshot["messages"] or digest(snapshot)==self.state.get("historyHash"):return
+            if (not snapshot["messages"] and not snapshot.get("otherMessages")) or digest(snapshot)==self.state.get("historyHash"):return
             mid=str(uuid.uuid4());nonce=os.urandom(12)
             body=b64(nonce+ChaCha20Poly1305(key).encrypt(nonce,encode(snapshot),mid.encode()))
             if len(body)>64*1024*1024:raise ValueError("История превышает 64 МБ")
@@ -340,6 +411,13 @@ class Client:
         self.flush_one()
         self.sync_profile()
         self.sync_history()
+        selected=self.state.get("peer")
+        if selected:
+            profile_hash=hashlib.sha256(json.dumps(self.state["profile"],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+            published=self.state.setdefault("ownProfilePublished",{})
+            previous=published.get(selected["id"],{})
+            if previous.get("hash")!=profile_hash or time.time()-previous.get("date",0)>86400:
+                self.queue(kind="profile");published[selected["id"]]={"hash":profile_hash,"date":time.time()};self.save()
         peer=self.state.get("peer")
         if not peer:return
         account=self.state["account"]["id"]
@@ -348,7 +426,6 @@ class Client:
         ack=[]
         for envelope in inbox["messages"]:
             mid=envelope["id"]
-            if any(m["id"]==mid for m in self.state["messages"]):ack.append(mid);continue
             body=envelope["body"]
             if envelope.get("parts"):
                 pieces=self.downloads.setdefault(mid,{})
@@ -357,16 +434,23 @@ class Client:
                 if len(pieces)!=envelope["parts"]:continue
                 body="".join(pieces[i] for i in range(envelope["parts"]))
             cipher=un64(body)
-            try:message=json.loads(ChaCha20Poly1305(self.shared_key()).decrypt(cipher[:12],cipher[12:],mid.encode()))
-            except Exception:continue
-            if message["id"]!=mid:continue
-            message["mine"]=False;message.pop("delivery",None)
-            if message.get("profile"):self.state["remoteProfile"]=message["profile"]
+            message=None;contact=None
+            for candidate in self.peers():
+                try:
+                    decoded=json.loads(ChaCha20Poly1305(self.shared_key(candidate)).decrypt(cipher[:12],cipher[12:],mid.encode()))
+                    if decoded["id"]==mid:message=decoded;contact=candidate;break
+                except Exception:continue
+            if message is None:continue
+            message["mine"]=False;message["chatID"]=contact["id"];message.pop("delivery",None)
+            self.migrate_chats()
+            if message.get("profile") and message["date"]>=self.state["remoteProfileDates"].get(contact["id"],float("-inf")):
+                self.state["remoteProfiles"][contact["id"]]=message["profile"];self.state["remoteProfileDates"][contact["id"]]=message["date"]
+                if self.state["peer"]["id"]==contact["id"]:self.state["remoteProfile"]=message["profile"];self.state["remoteProfileDate"]=message["date"]
             message.pop("profile",None)
             if message["kind"] in ("edit","delete"):self.apply(message)
-            else:
+            elif not any(m["id"]==mid and m.get("chatID")==contact["id"] for m in self.state["messages"]):
                 self.state["messages"].append(message)
-                change=self.state.get("changes",{}).pop(mid,None)
+                change=self.state.get("changes",{}).pop(contact["id"]+":"+mid,None)
                 if change:self.apply(change)
             ack.append(mid);self.downloads.pop(mid,None)
         self.state["messages"].sort(key=lambda m:m["date"])
@@ -379,5 +463,5 @@ class Client:
         self.locked=True;self.state["locked"]=True;self.save()
 
     def fingerprint(self):
-        keys=sorted([self.public_key(),self.state["peer"]["key"]])
-        return hashlib.sha256("".join(keys).encode()).hexdigest()
+        keys=sorted([self.state["account"]["id"]+":"+self.public_key(),self.state["peer"]["id"]+":"+self.state["peer"]["key"]])
+        return hashlib.sha256("|".join(keys).encode()).hexdigest()

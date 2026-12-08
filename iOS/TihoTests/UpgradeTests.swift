@@ -131,6 +131,65 @@ import CryptoKit
         XCTAssertTrue(chat.error.contains("нет прежней переписки"),chat.error)
         XCTAssertEqual(chat.state.account?.id,before)
     }
+    func testMultipleChatsKeepKeysAuthorsAndHistorySeparate() async throws {
+        let alice=Chat(),bob=Chat(),carol=Chat(),original=Chat().state
+        defer {alice.state=original;alice.persist();UserDefaults.standard.set(false,forKey:"authLocked")}
+        var names=[String]()
+        for chat in [alice,bob,carol] {
+            chat.state=State();chat.state.server="http://127.0.0.1:18788";chat.state.automaticEndpoint=false;chat.state.relayAccessKey="upgrade-test"
+            let name="multi_"+UUID().uuidString.replacingOccurrences(of:"-",with:"").prefix(16);names.append(name)
+            let created=await chat.authenticate(username:name,password:"correct-password-123",signup:true)
+            XCTAssertTrue(created,chat.error)
+        }
+        func invite(_ chat: Chat) throws -> Invite {try JSONDecoder().decode(Invite.self,from:XCTUnwrap(Data(base64Encoded:chat.invitation)))}
+        let a=try invite(alice),b=try invite(bob),c=try invite(carol)
+        alice.addPeer(bob.invitation);alice.addPeer(carol.invitation);bob.addPeer(alice.invitation);carol.addPeer(alice.invitation)
+        XCTAssertEqual(alice.allPeers.count,2)
+        XCTAssertNotEqual(try alice.sharedKey(for:b).withUnsafeBytes {Data($0)},try alice.sharedKey(for:c).withUnsafeBytes {Data($0)})
+        let plain=Data("Только для Боба".utf8),sealed=try ChaChaPoly.seal(plain,using:alice.sharedKey(for:b),authenticating:Data("proof".utf8))
+        XCTAssertThrowsError(try ChaChaPoly.open(sealed,using:alice.sharedKey(for:c),authenticating:Data("proof".utf8)))
+        alice.selectPeer(b.id)
+        XCTAssertEqual(alice.fingerprint,bob.fingerprint)
+        let sent=await alice.send(text:"Alice → Bob");XCTAssertTrue(sent);await alice.flushOutbox();await bob.poll()
+        XCTAssertTrue(bob.activeMessages.contains {$0.text=="Alice → Bob"})
+        alice.selectPeer(c.id)
+        XCTAssertEqual(alice.fingerprint,carol.fingerprint);XCTAssertNotEqual(alice.fingerprint,bob.fingerprint)
+        let beforeQueue=alice.state.outbox?.count ?? 0
+        let prevented=await alice.send(text:"Wrong chat blocked",expectedPeerID:b.id)
+        XCTAssertFalse(prevented);XCTAssertEqual(alice.state.outbox?.count ?? 0,beforeQueue)
+        XCTAssertFalse(alice.activeMessages.contains {$0.text=="Alice → Bob"})
+        let response=await bob.send(text:"Bob → Alice");XCTAssertTrue(response);await bob.flushOutbox();await alice.poll()
+        XCTAssertFalse(alice.activeMessages.contains {$0.text=="Bob → Alice"})
+        XCTAssertTrue(alice.messages(for:b.id).contains {$0.text=="Bob → Alice"})
+        let originalID=try XCTUnwrap(alice.messages(for:b.id).first(where:{$0.mine && $0.visible})?.id)
+        alice.receive(Message(text:"Forged edit",kind:"edit",mine:true,target:originalID,chatID:c.id),from:b)
+        XCTAssertEqual(alice.messages(for:b.id).first(where:{$0.id==originalID})?.text,"Alice → Bob")
+        let carolMessage=Message(text:"Private Carol message",mine:false,chatID:c.id)
+        alice.state.messages.append(carolMessage)
+        alice.receive(Message(kind:"delete",mine:true,target:carolMessage.id,chatID:c.id),from:b)
+        XCTAssertTrue(alice.messages(for:c.id).first(where:{$0.id==carolMessage.id})?.visible == true)
+        let changed=Invite(id:b.id,key:Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,name:b.name)
+        XCTAssertThrowsError(try alice.rememberPeer(Invite(id:String(repeating:"z",count:32),key:Data(repeating:0,count:32),name:"Invalid")))
+        XCTAssertThrowsError(try alice.rememberPeer(changed))
+        XCTAssertEqual(alice.allPeers.first(where:{$0.id==b.id})?.key,b.key)
+        for _ in 0..<12 {await alice.syncAccountHistory()}
+        let second=Chat();second.state=State();second.state.server=alice.state.server;second.state.automaticEndpoint=false;second.state.relayAccessKey="upgrade-test"
+        let logged=await second.authenticate(username:names[0],password:"correct-password-123",signup:false);XCTAssertTrue(logged,second.error)
+        for _ in 0..<12 {await second.syncAccountHistory()}
+        XCTAssertEqual(second.allPeers.count,2)
+        second.selectPeer(b.id);XCTAssertTrue(second.activeMessages.contains {$0.text=="Alice → Bob"},"Active: "+second.activeMessages.map {$0.text+":"+($0.chatID ?? "nil")}.joined(separator:"|")+"; all: "+second.state.messages.map {$0.text+":"+($0.chatID ?? "nil")}.joined(separator:"|"));XCTAssertFalse(second.activeMessages.contains {$0.id==carolMessage.id},"Expected Carol. All: "+second.state.messages.map {$0.text+":"+($0.chatID ?? "nil")}.joined(separator:"|")+"; source: "+alice.state.messages.map {$0.text+":"+($0.chatID ?? "nil")}.joined(separator:"|")+"; source connection: "+alice.connection)
+        second.selectPeer(c.id);XCTAssertTrue(second.activeMessages.contains {$0.id==carolMessage.id},"Expected Carol. All: "+second.state.messages.map {$0.text+":"+($0.chatID ?? "nil")}.joined(separator:"|")+"; source: "+alice.state.messages.map {$0.text+":"+($0.chatID ?? "nil")}.joined(separator:"|")+"; source connection: "+alice.connection)
+        XCTAssertEqual(second.state.account?.id,a.id)
+    }
+    func testSingleChatMigrationNeverMovesMessagesToNewContact() throws {
+        let chat=Chat(preview:true)
+        let first=Invite(id:String(repeating:"a",count:32),key:Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,name:"First")
+        let second=Invite(id:String(repeating:"b",count:32),key:Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,name:"Second")
+        chat.state=State();chat.state.peer=first;chat.state.messages=[Message(text:"Original history")]
+        chat.migrateChats();try chat.rememberPeer(second);chat.selectPeer(second.id)
+        XCTAssertTrue(chat.activeMessages.isEmpty)
+        chat.selectPeer(first.id);XCTAssertEqual(chat.activeMessages.first?.text,"Original history")
+    }
     func testPasswordVaultRejectsWrongPasswordAndTampering() throws {
         let plain=try JSONEncoder().encode(IdentityVault(identity:Data(repeating:7,count:32),name:"Test"))
         let sealed=try PasswordVault.seal(plain,password:"correct-password-123")

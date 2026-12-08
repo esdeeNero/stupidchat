@@ -6,6 +6,7 @@ export const un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 export function b64(bytes){let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s);}
 export function concat(...parts){const out=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));let i=0;for(const p of parts){out.set(p,i);i+=p.length;}return out;}
 export const random=n=>crypto.getRandomValues(new Uint8Array(n));
+export function validatePeerKey(identity,key){x25519.getSharedSecret(un64(identity),un64(key));}
 export const publicKey=identity=>b64(x25519.getPublicKey(un64(identity)));
 export const privateKey=()=>b64(random(32));
 export function seal(plain,key,id){const nonce=random(12);return b64(concat(nonce,chacha20poly1305(key,nonce,utf8(id)).encrypt(utf8(JSON.stringify(plain)))));}

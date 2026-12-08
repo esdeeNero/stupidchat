@@ -176,3 +176,7 @@ The app icon was created with the built-in imagegen tool. The exact generation p
 ### PWA · 0.9.0
 
 [Открыть stupidchat в браузере](https://esdeenero.github.io/stupidchat/). Устанавливается на главный экран iPhone, в Dock Mac и как приложение Windows. Backend работает на Mac владельца, аккаунт и зашифрованная история общие. [Установка и ограничения](docs/PWA.md).
+
+### Несколько личных чатов · 0.10.0
+
+Отдельные диалоги с разными людьми, раздельные ключи и зашифрованная синхронизация контактов/истории. Старый чат сохраняется при обновлении. [Сборки и использование](docs/DESKTOP-0.10.0.md), [модель безопасности](docs/SECURITY.md). Прототип не имеет независимого аудита и forward secrecy.

@@ -1,10 +1,10 @@
-import {b64,privateKey,publicKey,vaultOpen,vaultSeal,verifyEndpoint,derive,sharedKey,seal,open,digest,un64} from './crypto.js';
+import {b64,privateKey,publicKey,vaultOpen,vaultSeal,verifyEndpoint,derive,sharedKey,seal,open,digest,un64,validatePeerKey} from './crypto.js';
 const empty=()=>({messages:[],outbox:[],profile:{name:'Я',bio:'На связи, в своём ритме'},remoteProfile:{name:'Собеседник',bio:'На связи, в своём ритме'}});
 export const now=()=>Date.now()/1000-978307200;
 export class Client {
-  constructor(storage,config){this.storage=storage;this.config=config;this.state=empty();this.downloads=new Map();this.lastDiscovery=0;this.notice=()=>{};this.online=false;}
-  async init(){this.state=await this.storage.load()||empty();return this;}
-  save(){return this.storage.save(this.state);}
+  constructor(storage,config){this.storage=storage;this.config=config;this.state=empty();this.downloads=new Map();this.lastDiscovery=0;this.notice=()=>{};this.online=false;this.peerKeys=new Map();}
+  async init(){this.state=await this.storage.load()||empty();this.migrate();return this;}
+  save(){this.migrate();return this.storage.save(this.state);}
   get signedIn(){return !!this.state.username&&!this.state.locked;}
   async discover(force=false){
     if(!this.config||(!force&&Date.now()-this.lastDiscovery<60000))return;
@@ -57,27 +57,53 @@ export class Client {
       const restored=stored||candidate||empty();
       this.state={...restored,server:this.state.server,endpointIssued:this.state.endpointIssued,identity:vault.identity,account:{id:reply.id,token:reply.token},username:reply.username,locked:false};
       if(!stored){this.state.profile={...this.state.profile,name:vault.name};this.state.peer=vault.peer||this.state.peer;}
-      this.downloads.clear();
+      this.downloads.clear();this.peerKeys.clear();this.migrate();
       await this.request('directory/'+reply.id,{key:publicKey(vault.identity)});
       await this.save();
     }catch(error){this.state=previous;throw error;}
   }
   async logout(){await this.request('auth/logout',{});this.state.locked=true;await this.save();}
   async lookup(tag){const user=await this.request('lookup/'+encodeURIComponent(tag.trim().replace(/^@/,'').toLowerCase()),undefined,{account:this.state.account.id});if(user.id===this.state.account.id)throw Error('Это ваш аккаунт');return user;}
-  async addPeer(peer){if(this.state.peer&&this.state.peer.id!==peer.id)throw Error('Сейчас поддерживается один собеседник. Текущая переписка сохранена.');this.state.peer=peer;await this.save();}
+  peers(){const all=[...(this.state.contacts||[])];if(this.state.peer&&!all.some(p=>p.id===this.state.peer.id))all.push(this.state.peer);return all.sort((a,b)=>((a.chatID||'')+':'+a.id)<((b.chatID||'')+':'+b.id)?-1:((a.chatID||'')+':'+a.id)>((b.chatID||'')+':'+b.id)?1:0);}
+  activeMessages(id=this.state.peer?.id){return this.state.messages.filter(m=>(m.chatID??this.state.peer?.id)===id);}
+  migrate(){
+    this.state.contacts||=[];if(this.state.peer&&!this.state.contacts.some(p=>p.id===this.state.peer.id))this.state.contacts.push(this.state.peer);
+    for(const message of this.state.messages)message.chatID??=this.state.peer?.id||'__unassigned__';
+    this.state.remoteProfiles||={};this.state.remoteProfileDates||={};this.state.lastReadByPeer||={};
+    if(this.state.changes){const changes={};for(const event of Object.values(this.state.changes)){event.chatID??=this.state.peer?.id||'__unassigned__';changes[event.chatID+':'+event.target]=event;}this.state.changes=changes;}
+    if(this.state.peer){this.state.remoteProfiles[this.state.peer.id]=this.state.remoteProfile;if(this.state.remoteProfileDate)this.state.remoteProfileDates[this.state.peer.id]=this.state.remoteProfileDate;}
+  }
+  validatePeer(peer){
+    if(!peer||typeof peer.id!=='string'||!/^[A-Za-z0-9_-]{16,128}$/.test(peer.id)||peer.id===this.state.account.id||un64(peer.key).length!==32)throw Error('Недопустимый контакт');
+    validatePeerKey(this.state.identity,peer.key);
+    const known=this.peers().find(p=>p.id===peer.id);if(known&&known.key!==peer.key)throw Error('Ключ контакта изменился. Контакт не заменён. Сверьте код безопасности.');
+  }
+  async addPeer(peer){this.validatePeer(peer);this.migrate();if(!this.peers().some(p=>p.id===peer.id)){if(this.peers().length>=256)throw Error('Достигнут предел 256 контактов');this.state.contacts.push(peer);}await this.selectPeer(peer.id);}
+  async selectPeer(id){
+    this.migrate();const peer=this.peers().find(p=>p.id===id);if(!peer)throw Error('Контакт не найден');
+    this.state.peer=peer;this.state.remoteProfile=this.state.remoteProfiles[id]||{name:peer.name,bio:''};this.state.remoteProfileDate=this.state.remoteProfileDates[id];
+    this.state.lastReadByPeer[id]=now();this.online=false;await this.save();
+  }
+  async peerKey(peer){const cacheKey=this.state.account.id+':'+peer.id+':'+peer.key;if(!this.peerKeys.has(cacheKey))this.peerKeys.set(cacheKey,await sharedKey(this.state.identity,peer,this.state.account.id));return this.peerKeys.get(cacheKey);}
   async key(salt){return derive(this.state.identity,salt,this.state.account.id);}
   snapshot(){
-    const messages=this.state.messages.map(m=>{const copy={...m};delete copy.delivery;return copy;}).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
-    return {messages,peer:this.state.peer,remoteProfile:this.state.remoteProfile,remoteProfileDate:this.state.remoteProfileDate};
+    this.migrate();const messages=this.state.messages.map(m=>{const copy={...m};delete copy.delivery;return copy;}).sort((a,b)=>((a.chatID||'')+':'+a.id)<((b.chatID||'')+':'+b.id)?-1:((a.chatID||'')+':'+a.id)>((b.chatID||'')+':'+b.id)?1:0);
+    this.migrate();return {messages:messages.filter(m=>m.chatID===this.state.peer?.id),otherMessages:messages.filter(m=>m.chatID!==this.state.peer?.id),peer:this.state.peer,remoteProfile:this.state.remoteProfile,remoteProfileDate:this.state.remoteProfileDate,contacts:this.peers(),remoteProfiles:this.state.remoteProfiles,remoteProfileDates:this.state.remoteProfileDates};
   }
   merge(snapshot){
-    if(this.state.peer&&snapshot.peer&&this.state.peer.id!==snapshot.peer.id)throw Error('На устройствах выбраны разные собеседники. История сохранена отдельно.');
-    const all=new Map(this.state.messages.map(m=>[m.id,m]));
-    for(const incoming of snapshot.messages){const local=all.get(incoming.id);if(!local||(!local.deleted&&(incoming.deleted||(incoming.edited??incoming.date)>(local.edited??local.date))))all.set(incoming.id,incoming);}
+    this.migrate();const contacts=[...(snapshot.contacts||[])];if(snapshot.peer&&!contacts.some(p=>p.id===snapshot.peer.id))contacts.push(snapshot.peer);
+    for(const peer of contacts)this.validatePeer(peer);
+    if(new Set([...this.peers(),...contacts].map(p=>p.id)).size>256)throw Error('Достигнут предел 256 контактов');
+    for(const peer of contacts)if(!this.peers().some(p=>p.id===peer.id))this.state.contacts.push(peer);
+    const id=m=>(m.chatID||'__unassigned__')+':'+m.id,all=new Map(this.state.messages.map(m=>[id(m),m]));
+    for(const original of [...snapshot.messages,...(snapshot.otherMessages||[])]){const incoming={...original,chatID:original.chatID||snapshot.peer?.id||'__unassigned__'},local=all.get(id(incoming));if(local&&local.mine!==incoming.mine)continue;if(!local||(!local.deleted&&(incoming.deleted||(incoming.edited??incoming.date)>(local.edited??local.date))))all.set(id(incoming),incoming);}
     this.state.messages=[...all.values()].sort((a,b)=>a.date-b.date||a.id.localeCompare(b.id));
-    this.state.peer||=snapshot.peer;
-    if((snapshot.remoteProfileDate??-Infinity)>(this.state.remoteProfileDate??-Infinity)){this.state.remoteProfile=snapshot.remoteProfile;this.state.remoteProfileDate=snapshot.remoteProfileDate;}
-    for(const [id,event] of Object.entries(this.state.changes||{}))if(this.state.messages.some(m=>m.id===id)){this.apply(event);delete this.state.changes[id];}
+    this.state.peer||=snapshot.peer||this.peers()[0];
+    const profiles={...snapshot.remoteProfiles},dates={...snapshot.remoteProfileDates};
+    if(snapshot.peer&&snapshot.remoteProfileDate){profiles[snapshot.peer.id]=snapshot.remoteProfile;dates[snapshot.peer.id]=snapshot.remoteProfileDate;}
+    for(const [peer,profile] of Object.entries(profiles))if(this.peers().some(p=>p.id===peer)&&(!this.state.remoteProfiles[peer]||(dates[peer]??-Infinity)>(this.state.remoteProfileDates[peer]??-Infinity))){this.state.remoteProfiles[peer]=profile;if(dates[peer]!==undefined)this.state.remoteProfileDates[peer]=dates[peer];}
+    if(this.state.peer){this.state.remoteProfile=this.state.remoteProfiles[this.state.peer.id]||{name:this.state.peer.name,bio:''};this.state.remoteProfileDate=this.state.remoteProfileDates[this.state.peer.id];}
+    for(const [key,event] of Object.entries(this.state.changes||{}))if(this.state.messages.some(m=>m.id===event.target&&m.chatID===event.chatID)){this.apply(event);delete this.state.changes[key];}
   }
   async download(info,endpoint,limit){
     if(!info.id||!Number.isInteger(info.parts)||info.parts<1||info.parts>limit)throw Error('Недопустимый размер снимка');
@@ -101,6 +127,7 @@ export class Client {
     } catch(error){if(error.status===409)delete this.state[field];throw error;}
     finally{await this.save();}
   }
+  async historyHash(snapshot){return digest({...snapshot,contacts:snapshot.contacts?.map(p=>({id:p.id,key:p.key,name:""})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),messages:[...snapshot.messages,...(snapshot.otherMessages||[])].sort((a,b)=>((a.chatID||'')+':'+a.id)<((b.chatID||'')+':'+b.id)?-1:((a.chatID||'')+':'+a.id)>((b.chatID||'')+':'+b.id)?1:0),otherMessages:undefined,peer:undefined,remoteProfile:{name:'Я',bio:'На связи, в своём ритме'},remoteProfileDate:undefined});}
   async syncHistory(){
     const info=await this.request('selfhistory/'+this.state.account.id);
     if(info.revision<(this.state.historyRevision||0))throw Error('Сервер вернул прежнюю версию истории');
@@ -108,11 +135,11 @@ export class Client {
       delete this.state.historyUpload;
       const body=await this.download(info,'historypiece',8192);if(!body)return;
       const snapshot=open(body,await this.key('stupidchat-self-history-v1'),info.id);
-      this.merge(snapshot);this.state.historyRevision=info.revision;this.state.historyHash=await digest(snapshot);await this.save();
+      this.merge(snapshot);this.state.historyRevision=info.revision;this.state.historyHash=await this.historyHash(snapshot);await this.save();
     }
-    const snapshot=this.snapshot(),hash=await digest(snapshot);
+    const snapshot=this.snapshot(),hash=await this.historyHash(snapshot);
     if(!this.state.historyUpload){
-      if(!snapshot.messages.length||hash===this.state.historyHash)return;
+      if((!snapshot.messages.length&&!snapshot.otherMessages?.length)||hash===this.state.historyHash)return;
       const id=crypto.randomUUID(),body=seal(snapshot,await this.key('stupidchat-self-history-v1'),id);
       if(body.length>64*1024*1024)throw Error('История больше 64 МБ');
       this.state.historyUpload={id,base:info.revision,body,hash,next:0};await this.save();
@@ -133,20 +160,24 @@ export class Client {
     if(!this.state.profileDirty){this.state.profile=snapshot.profile;this.state.profileRevision=info.revision;await this.save();}
   }
   apply(event){
-    const local=this.state.messages.find(m=>m.id===event.target);
-    if(!local){this.state.changes||={};const old=this.state.changes[event.target];if(!old||(!old.deleted&&old.kind!=='delete'&&event.date>=old.date))this.state.changes[event.target]=event;return;}
+    const chatID=event.chatID||this.state.peer?.id,changeKey=chatID+':'+event.target;
+    const local=this.state.messages.find(m=>m.id===event.target&&(m.chatID||this.state.peer?.id)===chatID);
+    if(!local){this.state.changes||={};const old=this.state.changes[changeKey];if(!old||(!old.deleted&&old.kind!=='delete'&&event.date>=old.date))this.state.changes[changeKey]=event;return;}
+    if(local.mine!==event.mine)return;
     if(event.kind==='delete'){local.deleted=true;local.text='';delete local.data;}
-    else if(!local.deleted&&event.date>=(local.edited||0)){local.text=event.text;local.edited=event.date;}
+    else if(event.kind==='edit'&&local.kind==='text'&&!local.deleted&&event.date>=(local.edited||0)){local.text=event.text;local.edited=event.date;}
   }
-  async queue(text='',kind='text',data,target,replyTo){
-    if(!this.state.peer)throw Error('Сначала найдите собеседника по @логину');
-    const message={id:crypto.randomUUID(),text,kind,date:now(),mine:true};if(data)message.data=b64(data);if(target)message.target=target;if(replyTo)message.replyTo=replyTo;
-    if(target&&!this.state.messages.some(m=>m.id===target&&m.mine&&!m.deleted))throw Error('Можно изменять только свои сообщения');
+  async queue(text='',kind='text',data,target,replyTo,intendedID=this.state.peer?.id){
+    const peer=this.peers().find(p=>p.id===intendedID),account=this.state.account?.id;
+    if(!peer)throw Error('Сначала найдите собеседника по @логину');
+    const message={id:crypto.randomUUID(),text,kind,date:now(),mine:true,chatID:peer.id};if(kind==='profile')message.profile=this.state.profile;if(data)message.data=b64(data);if(target)message.target=target;if(replyTo)message.replyTo=replyTo;
+    if(target&&!this.state.messages.some(m=>m.id===target&&m.chatID===peer.id&&m.mine&&!m.deleted&&(kind==='delete'||(kind==='edit'&&m.kind==='text'&&text.trim()))))throw Error('Можно изменять только свои сообщения');
     if(this.state.outbox.length>=50)throw Error('Дождитесь отправки сообщений из очереди');
-    const body=seal(message,await sharedKey(this.state.identity,this.state.peer,this.state.account.id),message.id);
+    const body=seal(message,await this.peerKey(peer),message.id);
+    if(this.state.account?.id!==account||this.state.locked)throw Error('Аккаунт изменился до отправки');
     if(body.length>28*1024*1024)throw Error('Вложение слишком большое');
-    if(target)this.apply(message);else this.state.messages.push({...message,delivery:'pending'});
-    this.state.outbox.push({id:message.id,recipient:this.state.peer.id,body,next:0,pieceSize:32768,silent:!!target});await this.save();
+    if(target)this.apply(message);else {const local={...message,delivery:'pending'};delete local.profile;this.state.messages.push(local);}
+    this.state.outbox.push({id:message.id,recipient:peer.id,body,next:0,pieceSize:32768,silent:!!target||kind==='profile'});await this.save();
   }
   async flush(){
     const item=[...this.state.outbox].sort((a,b)=>a.body.length-b.body.length)[0];if(!item)return;
@@ -157,15 +188,14 @@ export class Client {
       const replies=await Promise.all(indices.map(index=>this.request('chunk/'+item.recipient,{id:item.id,index,total,body:item.body.slice(index*size,(index+1)*size)},query)));
       complete=replies.some(reply=>reply.complete);if(!complete)item.next=(start+indices.length)%total;
     }
-    if(complete){this.state.outbox=this.state.outbox.filter(m=>m.id!==item.id);const m=this.state.messages.find(m=>m.id===item.id);if(m)delete m.delivery;}
+    if(complete){this.state.outbox=this.state.outbox.filter(m=>m.id!==item.id);const m=this.state.messages.find(m=>m.id===item.id&&m.chatID===item.recipient&&m.mine);if(m)delete m.delivery;}
     await this.save();
   }
   async inbox(){
     const peer=this.state.peer;if(!peer)return;
     const account=this.state.account.id,info=await this.request('inbox/'+account,undefined,{small:'1',chunked:'1',peer:peer.id});this.online=info.peerOnline;
-    const ack=[],key=await sharedKey(this.state.identity,peer,account);
+    const ack=[];
     for(const envelope of info.messages){
-      if(this.state.messages.some(m=>m.id===envelope.id)){ack.push(envelope.id);continue;}
       let body=envelope.body;
       if(envelope.parts){
         if(envelope.parts<1||envelope.parts>3584)throw Error('Недопустимый размер сообщения');
@@ -174,15 +204,19 @@ export class Client {
         for(const [i,piece] of await Promise.all(missing.map(async index=>[index,(await this.request('piece/'+account,undefined,{small:'1',message:envelope.id,index})).body])))parts.set(i,piece);
         if(parts.size!==envelope.parts)continue;body=Array.from({length:envelope.parts},(_,i)=>parts.get(i)).join('');
       }
-      const message=open(body,key,envelope.id);if(message.id!==envelope.id)throw Error('Неверный ID сообщения');
-      message.mine=false;delete message.delivery;
-      if(message.profile&&message.date>=(this.state.remoteProfileDate||-Infinity)){this.state.remoteProfile=message.profile;this.state.remoteProfileDate=message.date;}delete message.profile;
+      let message,contact;
+      for(const candidate of this.peers()){try{const decoded=open(body,await this.peerKey(candidate),envelope.id);if(decoded.id===envelope.id){message=decoded;contact=candidate;break;}}catch{}}
+      if(!message)continue;message.mine=false;message.chatID=contact.id;delete message.delivery;
+      if(message.profile&&message.date>=(this.state.remoteProfileDates?.[contact.id]??-Infinity)){this.state.remoteProfiles||={};this.state.remoteProfileDates||={};this.state.remoteProfiles[contact.id]=message.profile;this.state.remoteProfileDates[contact.id]=message.date;if(this.state.peer?.id===contact.id){this.state.remoteProfile=message.profile;this.state.remoteProfileDate=message.date;}}delete message.profile;
       if(['edit','delete'].includes(message.kind))this.apply(message);
-      else {this.state.messages.push(message);if(this.state.changes?.[message.id]){this.apply(this.state.changes[message.id]);delete this.state.changes[message.id];}}
+      else if(!this.state.messages.some(m=>m.id===message.id&&m.chatID===contact.id)){this.state.messages.push(message);const changeKey=contact.id+':'+message.id;if(this.state.changes?.[changeKey]){this.apply(this.state.changes[changeKey]);delete this.state.changes[changeKey];}}
       ack.push(envelope.id);this.downloads.delete(envelope.id);
     }
     if(ack.length){this.state.messages.sort((a,b)=>a.date-b.date);await this.save();await this.request('ack/'+account,{ids:ack});}
   }
-  async tick(){if(!this.signedIn)return;await this.discover();await this.flush();await this.inbox();await this.syncProfile();await this.syncHistory();}
-  async fingerprint(){const keys=[publicKey(this.state.identity),this.state.peer.key].sort().join('');const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(keys)));return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join('');}
+  async tick(){
+    if(!this.signedIn)return;await this.discover();await this.flush();await this.inbox();await this.syncProfile();await this.syncHistory();
+    if(this.state.peer){const hash=await digest(this.state.profile),id=this.state.peer.id;this.state.ownProfilePublished||={};const old=this.state.ownProfilePublished[id];if(!old||old.hash!==hash||Date.now()-old.date>86400000){await this.queue('','profile');this.state.ownProfilePublished[id]={hash,date:Date.now()};await this.save();}}
+  }
+  async fingerprint(){const keys=[this.state.account.id+":"+publicKey(this.state.identity),this.state.peer.id+":"+this.state.peer.key].sort().join('|');const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(keys)));return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join('');}
 }

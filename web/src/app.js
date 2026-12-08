@@ -4,8 +4,10 @@ import {b64,un64} from './crypto.js';
 const $=id=>document.getElementById(id);
 let client,signup=false,networkBusy=false,waitingActions=0,authBusy=false,replyTo,editTarget,selected,installPrompt,recorder,stream,profileDraft,renderSignature='';
 const mediaURLs=new Map();
+const peerTemplate=$('peer-card').cloneNode(true);
 const emptyTemplate=$('messages').firstElementChild.cloneNode(true);
 function showInfo(title,content){$('info-title').textContent=title;$('info-text').textContent=content;$('info-dialog').showModal();}
+function clearMedia(){for(const url of mediaURLs.values())URL.revokeObjectURL(url);mediaURLs.clear();}
 function toast(error){$('toast').textContent=error?.message||String(error);$('toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').hidden=true,7000);}
 function mime(bytes,kind){if(bytes[0]===0xff&&bytes[1]===0xd8)return 'image/jpeg';if(bytes[0]===137&&bytes[1]===80)return 'image/png';if(bytes[0]===71&&bytes[1]===73)return 'image/gif';if(String.fromCharCode(...bytes.slice(8,12))==='WEBP')return 'image/webp';if(bytes[0]===0x1a&&bytes[1]===0x45)return kind==='voice'?'audio/webm':'video/webm';return kind==='photo'?'image/jpeg':kind==='voice'?(String.fromCharCode(...bytes.slice(4,8))==='ftyp'?'audio/mp4':'audio/mpeg'):'video/mp4';}
 function mediaURL(id,data,kind){if(!mediaURLs.has(id)){const bytes=un64(data);mediaURLs.set(id,URL.createObjectURL(new Blob([bytes],{type:mime(bytes,kind)})));}return mediaURLs.get(id);}
@@ -19,11 +21,22 @@ function refresh(){
   const state=client.state,peer=state.peer,profile=state.remoteProfile;
   document.body.dataset.theme=state.theme||'dark';
   const name=peer?(profile?.name==='Собеседник'?peer.name:profile?.name)||peer.name:'Найди собеседника';
-  $('peer-name').textContent=name;$('header-name').textContent=peer?name:'Твой личный чат';
-  $('presence').textContent=peer?(client.online?'в сети':'личная переписка · шифрование на устройствах'):'Найди человека по @логину';$('peer-dot').hidden=!client.online;
-  avatar($('peer-avatar'),profile,name);avatar($('header-avatar'),profile,name);
-  const messages=state.messages.filter(m=>m.kind!=='profile'&&!m.deleted);
-  $('peer-preview').textContent=messages.at(-1)?.text||({photo:'Фото',video:'Видео',voice:'Голосовое'}[messages.at(-1)?.kind])||(peer?'Напиши первое сообщение':'Введите его @логин выше');
+  $('header-name').textContent=peer?name:'Твой личный чат';
+  $('presence').textContent=peer?(client.online?'в сети':'личная переписка · шифрование на устройствах'):'Найди человека по @логину';
+  avatar($('header-avatar'),profile,name);
+  const messages=client.activeMessages().filter(m=>m.kind!=='profile'&&!m.deleted);
+  const peers=client.peers(),cards=document.createDocumentFragment();
+  for(const contact of peers){
+    const card=peerTemplate.cloneNode(true),contactProfile=state.peer?.id===contact.id?state.remoteProfile:state.remoteProfiles?.[contact.id],history=client.activeMessages(contact.id).filter(m=>m.kind!=='profile'&&!m.deleted),last=history.at(-1);
+    card.id='';for(const element of card.querySelectorAll('[id]'))element.removeAttribute('id');card.dataset.chatId=contact.id;
+    card.classList.toggle('selected',contact.id===state.peer?.id);card.querySelector('strong').textContent=(contactProfile?.name&&contactProfile.name!=='Собеседник'?contactProfile.name:contact.name);
+    avatar(card.querySelector('.avatar'),contactProfile,contact.name);
+    card.querySelector('.peer-info > span').textContent=last?.text||({photo:'Фото',video:'Видео',voice:'Голосовое'}[last?.kind])||'Напиши первое сообщение';
+    const unread=history.filter(m=>!m.mine&&m.date>(state.lastReadByPeer?.[contact.id]??-Infinity)).length;
+    const badge=card.querySelector('.online-dot');badge.hidden=unread===0;if(unread){badge.className='unread-badge';badge.textContent=String(unread);}
+    card.onclick=()=>choosePeer(contact.id);cards.append(card);
+  }
+  $('peer-list').replaceChildren(peers.length?cards:peerTemplate.cloneNode(true));
   const signature=JSON.stringify(messages);if(signature===renderSignature)return;renderSignature=signature;
   const container=$('messages'),atBottom=container.scrollHeight-container.scrollTop-container.clientHeight<100,first=!container.querySelector('.bubble');
   if(!messages.length){container.replaceChildren(emptyTemplate.cloneNode(true));return;}
@@ -32,8 +45,8 @@ function refresh(){
     const date=new Date((message.date+978307200)*1000).toLocaleDateString('ru',{day:'numeric',month:'long'});
     if(day!==date){day=date;const marker=document.createElement('div');marker.className='day-label';marker.textContent=date;fragment.append(marker);}
     const bubble=document.createElement('article');bubble.className='bubble'+(message.mine?' mine':'');bubble.dataset.id=message.id;
-    if(message.replyTo){const quote=document.createElement('div');quote.className='quote';quote.textContent=state.messages.find(m=>m.id===message.replyTo)?.text||'Ответ на сообщение';bubble.append(quote);}
-    if(message.data){const kind=message.kind,media=document.createElement(kind==='photo'?'img':kind==='voice'?'audio':'video');media.src=mediaURL(message.id,message.data,kind);media.className='message-media';if(kind==='photo'){media.alt='Фото';media.loading='lazy';}else{media.controls=true;media.preload='metadata';}bubble.append(media);}
+    if(message.replyTo){const quote=document.createElement('div');quote.className='quote';quote.textContent=messages.find(m=>m.id===message.replyTo)?.text||'Ответ на сообщение';bubble.append(quote);}
+    if(message.data){const kind=message.kind,media=document.createElement(kind==='photo'?'img':kind==='voice'?'audio':'video');media.src=mediaURL(client.state.account.id+":"+message.chatID+":"+message.id,message.data,kind);media.className='message-media';if(kind==='photo'){media.alt='Фото';media.loading='lazy';}else{media.controls=true;media.preload='metadata';}bubble.append(media);}
     if(message.text){const text=document.createElement('p');text.className='message-text';text.textContent=message.text;bubble.append(text);}
     const meta=document.createElement('div');meta.className='message-meta';const stamp=document.createElement('span');stamp.textContent=(message.edited?'изменено · ':'')+formatTime(message.date)+(message.delivery?' ◷':message.mine?' ✓':'');meta.append(stamp);
     const menu=document.createElement('button');menu.type='button';menu.textContent='···';menu.setAttribute('aria-label','Действия с сообщением');menu.onclick=()=>actions(message);meta.append(menu);bubble.append(meta);bubble.oncontextmenu=e=>{e.preventDefault();actions(message);};fragment.append(bubble);
@@ -53,16 +66,21 @@ $('auth-form').onsubmit=async event=>{
   event.preventDefault();if(!client||authBusy)return;
   if(signup&&$('password').value!==$('confirmation').value){$('auth-error').textContent='Пароли не совпадают';return;}
   authBusy=true;while(networkBusy)await new Promise(r=>setTimeout(r,100));$('auth-submit').disabled=true;$('auth-error').textContent='';$('auth-submit').textContent='Подключаемся…';
-  try{await client.login($('username').value,$('password').value,signup);$('password').value='';$('confirmation').value='';renderSignature='';refresh();if(client.state.peer)openConversation();await poll();}
+  try{await client.login($('username').value,$('password').value,signup);$('password').value='';$('confirmation').value='';clearMedia();renderSignature='';refresh();if(client.state.peer)openConversation();await poll();}
   catch(error){$('auth-error').textContent=error.message;}
   finally{authBusy=false;$('auth-submit').disabled=false;$('auth-submit').textContent=signup?'Создать аккаунт':'Войти в чат';poll();}
 };
 $('search-form').onsubmit=async event=>{
   event.preventDefault();waitingActions++;while(networkBusy)await new Promise(r=>setTimeout(r,100));waitingActions--;networkBusy=true;$('status').textContent='Ищем собеседника…';
-  try{const user=await client.lookup($('tag').value);if(confirm('Начать переписку с '+user.name+'?')){await client.addPeer(user);refresh();openConversation();}}
+  try{const user=await client.lookup($('tag').value);if(confirm('Начать переписку с '+user.name+'?')){await client.addPeer(user);clearReply();$('message').value=client.state.drafts?.[user.id]||'';renderSignature='';refresh();openConversation();}}
   catch(error){toast(error);}finally{networkBusy=false;poll();}
 };
 $('peer-card').onclick=openConversation;$('back').onclick=()=>document.body.classList.remove('conversation-open');
+async function choosePeer(id){
+  if(recorder?.state==='recording')return toast('Сначала заверши запись голосового сообщения');
+  client.state.drafts||={};if(client.state.peer)client.state.drafts[client.state.peer.id]=$('message').value;
+  try{await client.selectPeer(id);clearReply();$('message').value=client.state.drafts[id]||'';renderSignature='';refresh();openConversation();poll();}catch(error){toast(error);}
+}
 function clearReply(){replyTo=undefined;editTarget=undefined;$('reply-bar').hidden=true;$('message').placeholder='Сообщение…';}
 $('cancel-reply').onclick=clearReply;
 $('composer').onsubmit=async event=>{
@@ -74,11 +92,13 @@ $('composer').onsubmit=async event=>{
 $('message').onkeydown=event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&!matchMedia('(pointer:coarse)').matches){event.preventDefault();$('composer').requestSubmit();}};
 $('message').oninput=()=>{$('message').style.height='auto';$('message').style.height=Math.min(130,$('message').scrollHeight)+'px';};
 $('attach').onclick=()=>$('attachment').click();
-async function sendFile(file){
+async function sendFile(file,intendedID=client.state.peer?.id){
+  const intendedAccount=client.state.account.id;
   if(!file)return;if(file.size>14*1024*1024)throw Error('Максимальный размер вложения — 14 МБ');
   const kind=file.type.startsWith('image/')?'photo':file.type.startsWith('audio/')?'voice':file.type.startsWith('video/')?'video':null;
   if(!kind)throw Error('Выбери фото, видео или аудиофайл');
-  await client.queue('',kind,new Uint8Array(await file.arrayBuffer()));refresh();poll();
+  const bytes=new Uint8Array(await file.arrayBuffer());if(client.state.account.id!==intendedAccount||!client.signedIn)throw Error('Аккаунт изменился до отправки файла');
+  await client.queue('',kind,bytes,undefined,undefined,intendedID);refresh();poll();
 }
 $('attachment').onchange=async()=>{try{await sendFile($('attachment').files[0]);}catch(error){toast(error);}finally{$('attachment').value='';}};
 $('record').onclick=async()=>{
@@ -86,9 +106,9 @@ $('record').onclick=async()=>{
   if(!client.state.peer)return toast('Сначала найди собеседника');
   if(!navigator.mediaDevices?.getUserMedia||!globalThis.MediaRecorder)return showInfo('Голосовые','Этот браузер не поддерживает запись. Можно прикрепить готовый аудиофайл.');
   try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:true});const chunks=[];recorder=new MediaRecorder(stream);
+    const intendedID=client.state.peer.id;stream=await navigator.mediaDevices.getUserMedia({audio:true});const chunks=[];recorder=new MediaRecorder(stream);
     recorder.ondataavailable=event=>chunks.push(event.data);
-    recorder.onstop=async()=>{stream.getTracks().forEach(track=>track.stop());$('record').classList.remove('recording');$('record').ariaLabel='Записать голосовое сообщение';clearTimeout(recorder.timer);try{const blob=new Blob(chunks,{type:recorder.mimeType});await sendFile(new File([blob],'voice',{type:blob.type}));}catch(error){toast(error);}};
+    recorder.onstop=async()=>{stream.getTracks().forEach(track=>track.stop());$('record').classList.remove('recording');$('record').ariaLabel='Записать голосовое сообщение';clearTimeout(recorder.timer);try{const blob=new Blob(chunks,{type:recorder.mimeType});await sendFile(new File([blob],'voice',{type:blob.type}),intendedID);}catch(error){toast(error);}};
     recorder.start();recorder.timer=setTimeout(()=>{if(recorder.state==='recording')recorder.stop();},120000);$('record').classList.add('recording');$('record').ariaLabel='Остановить запись';toast('Идёт запись. Нажми ещё раз, чтобы отправить.');
   }catch(error){stream?.getTracks().forEach(track=>track.stop());toast(error);}
 };
@@ -106,7 +126,7 @@ function previewProfile(){
 $('settings').onclick=()=>{profileDraft={...client.state.profile};$('profile-name').value=profileDraft.name;$('profile-bio').value=profileDraft.bio;$('profile-tag').textContent='@'+client.state.username;$('theme').value=client.state.theme||'dark';previewProfile();$('profile-dialog').showModal();};
 for(const [id,field] of [['avatar-file','avatar'],['banner-file','banner']])$(id).onchange=async()=>{const file=$(id).files[0];try{if(!file)return;if(!['image/jpeg','image/png','image/gif','image/webp'].includes(file.type))throw Error('Выбери JPG, PNG, GIF или WebP');if(file.size>1500000)throw Error('Изображение должно быть меньше 1,5 МБ');profileDraft[field]=b64(new Uint8Array(await file.arrayBuffer()));previewProfile();}catch(error){toast(error);}finally{$(id).value='';}};
 $('profile-form').onsubmit=async event=>{event.preventDefault();profileDraft.name=$('profile-name').value.trim();profileDraft.bio=$('profile-bio').value.trim();if(!profileDraft.name)return;client.state.profile=profileDraft;client.state.profileDirty=true;client.state.theme=$('theme').value;await client.save();$('profile-dialog').close();refresh();poll();};
-$('logout').onclick=async()=>{waitingActions++;while(networkBusy)await new Promise(r=>setTimeout(r,100));waitingActions--;networkBusy=true;try{await client.logout();$('profile-dialog').close();clearReply();renderSignature='';refresh();}catch(error){toast(error);}finally{networkBusy=false;}};
+$('logout').onclick=async()=>{if(recorder?.state==='recording')return toast('Сначала заверши запись голосового сообщения');waitingActions++;while(networkBusy)await new Promise(r=>setTimeout(r,100));waitingActions--;networkBusy=true;try{await client.logout();$('profile-dialog').close();clearReply();clearMedia();renderSignature='';refresh();}catch(error){toast(error);}finally{networkBusy=false;}};
 for(const button of document.querySelectorAll('.close-dialog'))button.onclick=()=>button.closest('dialog').close();
 addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;});
 for(const button of document.querySelectorAll('.install'))button.onclick=async()=>{if(installPrompt){await installPrompt.prompt();installPrompt=null;}else showInfo('Установить stupidchat','На iPhone: открой эту страницу в Safari → «Поделиться» → «На экран Домой».\n\nНа Mac: Safari → «Файл» → «Добавить в Dock».\n\nНа Windows: открой меню Edge или Chrome и выбери установку приложения.');};

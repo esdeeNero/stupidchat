@@ -6,7 +6,7 @@ import UIKit
 
 struct Profile: Codable, Equatable { var name = "Я"; var bio = "На связи, в своём ритме"; var avatar: Data?; var banner: Data? }
 struct Invite: Codable { let id: String; let key: Data; let name: String; var server: String? = nil }
-struct Message: Codable, Identifiable { var id = UUID().uuidString; var text = ""; var kind = "text"; var data: Data?; var date = Date(); var mine = true; var profile: Profile?; var delivery: String?; var target: String?; var edited: Date?; var deleted: Bool?; var replyTo: String?
+struct Message: Codable, Identifiable { var id = UUID().uuidString; var text = ""; var kind = "text"; var data: Data?; var date = Date(); var mine = true; var profile: Profile?; var delivery: String?; var target: String?; var edited: Date?; var deleted: Bool?; var replyTo: String?; var chatID: String?
     var visible: Bool { kind != "profile" && deleted != true }
 }
 struct Account: Codable { let id: String; let token: String }
@@ -16,7 +16,7 @@ struct CipherPiece: Codable { let id: String; let index: Int; let total: Int; le
 struct ChunkReply: Decodable { let ok: Bool; let complete: Bool }
 struct DownloadPiece: Decodable { let body: String }
 struct Inbox: Codable { let messages: [Envelope]; var peerOnline: Bool? }
-struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>?; var username: String?; var accountProfileHash: String?; var accountProfileRevision: Int?; var accountProfileDirty: Bool?; var accountProfileImported: Bool?; var accountProfileUpload: AccountProfileUpload?; var historyRevision: Int?; var historyHash: String?; var historyUpload: AccountProfileUpload? }
+struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>?; var username: String?; var accountProfileHash: String?; var accountProfileRevision: Int?; var accountProfileDirty: Bool?; var accountProfileImported: Bool?; var accountProfileUpload: AccountProfileUpload?; var historyRevision: Int?; var historyHash: String?; var historyUpload: AccountProfileUpload?; var contacts: [Invite]?; var remoteProfiles: [String:Profile]?; var remoteProfileDates: [String:Date]?; var lastReadByPeer: [String:Date]?; var archivedPeers: Set<String>? }
 
 enum Vault {
     static func key(_ name: String, create: () -> Data) throws -> Data {
@@ -47,6 +47,7 @@ enum Vault {
     private var lastForcedEndpointAttempt=Date.distantPast
     private var lastDiscoveredURL: String?
     var accountProfileTask: Task<Void,Never>?
+    var historyTask: Task<Void,Never>?
     var accountProfileDownloadID: String?
     var accountProfilePieces: [Int:String] = [:]
     var historyDownloadID: String?
@@ -101,6 +102,7 @@ enum Vault {
             }
             if Deployment.legacyURLs.contains(state.server) { state.server=Deployment.serverURL; try save() }
             var values=URLResourceValues(); values.isExcludedFromBackup=true; var directory=file.deletingLastPathComponent(); try directory.setResourceValues(values)
+            migrateChats()
             storedLegacyCount=(try? legacyAccount()?.state.messages.filter(\.visible).count) ?? 0
             if ProcessInfo.processInfo.arguments.contains("--storage-check") {
                 try save()
@@ -297,11 +299,13 @@ enum Vault {
             }
             storedLegacyCount=(try? legacyAccount()?.state.messages.filter(\.visible).count) ?? 0
             historyPieces=[:];historyDownloadID=nil
+            migrateChats()
             identity=restored;directoryPublished=false;accountProfilePieces=[:];accountProfileDownloadID=nil;authLocked=false;UserDefaults.standard.set(false,forKey:"authLocked")
             return true
         } catch {self.error="Не удалось войти. "+error.localizedDescription;return false}
     }
     func logout() async {
+        guard !recording else {error="Сначала завершите запись голосового сообщения.";return}
         guard !busy else {return}
         busy=true;defer {busy=false}
         await finishBackgroundWork()
@@ -314,6 +318,7 @@ enum Vault {
         while polling {try? await Task.sleep(for:.milliseconds(100))}
         await outboxTask?.value
         await accountProfileTask?.value
+        await historyTask?.value
     }
     private func archiveURL(_ id: String) -> URL {
         let name=SHA256.hash(data:Data(id.utf8)).map {String(format:"%02x",$0)}.joined()
@@ -376,42 +381,44 @@ enum Vault {
         let custom=state.relayAccessKey?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
         return custom.isEmpty ? Deployment.accessKey:custom
     }
-    var unreadCount: Int { state.messages.filter { !$0.mine && $0.visible && $0.date > (state.lastReadAt ?? .distantPast) }.count }
-    func markRead() { state.lastReadAt=Date(); persist() }
-    func archive(_ value: Bool) { state.archived=value; persist() }
+    var unreadCount: Int { activeMessages.filter { !$0.mine && $0.visible && $0.date > (state.lastReadAt ?? .distantPast) }.count }
+    func markRead() { state.lastReadAt=Date();if let id=state.peer?.id {if state.lastReadByPeer==nil {state.lastReadByPeer=[:]};state.lastReadByPeer?[id]=state.lastReadAt};persist() }
+    func archive(_ value: Bool) { state.archived=value;if let id=state.peer?.id {if state.archivedPeers==nil {state.archivedPeers=[]};if value {state.archivedPeers?.insert(id)} else {state.archivedPeers?.remove(id)}};persist() }
     var invitation: String {
         guard let account=state.account, let identity else { return "" }
         return (try? JSONEncoder().encode(Invite(id:account.id,key:identity.publicKey.rawRepresentation,name:state.profile.name,server:state.server)).base64EncodedString()) ?? ""
     }
     func addPeer(_ code: String) {
         do {
-            guard state.peer == nil, let data=Data(base64Encoded:code.trimmingCharacters(in:.whitespacesAndNewlines)) else { throw URLError(.cannotDecodeContentData) }
+            guard let data=Data(base64Encoded:code.trimmingCharacters(in:.whitespacesAndNewlines)) else { throw URLError(.cannotDecodeContentData) }
             let peer=try JSONDecoder().decode(Invite.self,from:data)
             _ = try Curve25519.KeyAgreement.PublicKey(rawRepresentation:peer.key)
             guard peer.id != state.account?.id else { throw URLError(.badURL) }
-            state.peer=peer; state.remoteProfile.name=peer.name; try save(); Task {await publishProfileIfNeeded()}
-        } catch { self.error="Неверное приглашение или контакт уже добавлен" }
+            try rememberPeer(peer);selectPeer(peer.id);try save();Task {await publishProfileIfNeeded()}
+        } catch { self.error="Не удалось добавить контакт. \(error.localizedDescription)" }
     }
-    func sharedKey() throws -> SymmetricKey {
-        guard let identity, let peer=state.peer, let account=state.account else { throw URLError(.userAuthenticationRequired) }
+    func sharedKey(for contact: Invite? = nil) throws -> SymmetricKey {
+        guard let identity, let peer=contact ?? state.peer, let account=state.account else { throw URLError(.userAuthenticationRequired) }
         let secret=try identity.sharedSecretFromKeyAgreement(with:Curve25519.KeyAgreement.PublicKey(rawRepresentation:peer.key))
         let context=[account.id,peer.id].sorted().joined(separator:":")
         return secret.hkdfDerivedSymmetricKey(using:SHA256.self,salt:Data("Tiho-v1".utf8),sharedInfo:Data(context.utf8),outputByteCount:32)
     }
     var fingerprint: String {
         guard let identity, let peer=state.peer else { return "" }
-        let keys=[identity.publicKey.rawRepresentation.base64EncodedString(),peer.key.base64EncodedString()].sorted().joined()
+        guard let account=state.account else {return ""}
+        let keys=[account.id+":"+identity.publicKey.rawRepresentation.base64EncodedString(),peer.id+":"+peer.key.base64EncodedString()].sorted().joined(separator:"|")
         return SHA256.hash(data:Data(keys.utf8)).map { String(format:"%02x",$0) }.joined()
     }
-    @discardableResult func send(text: String = "", kind: String = "text", data: Data? = nil, target: String? = nil, replyTo: String? = nil) async -> Bool {
+    @discardableResult func send(text: String = "", kind: String = "text", data: Data? = nil, target: String? = nil, replyTo: String? = nil,expectedPeerID: String? = nil) async -> Bool {
         guard !busy,!previewMode,let peer=state.peer else {return false}
+        guard expectedPeerID==nil || peer.id==expectedPeerID else {error="Выбран другой чат. Сообщение не отправлено.";return false}
         do {
             let obsolete = kind == "profile" ? pendingProfileIDs : []
             guard (state.outbox?.filter { !obsolete.contains($0.id) }.count ?? 0)<50 else {throw NSError(domain:"stupidchat",code:1,userInfo:[NSLocalizedDescriptionKey:"Сначала дождитесь отправки сообщений из очереди"])}
             if let data,data.count>18*1024*1024 {throw NSError(domain:"Вложение больше 18 МБ",code:1)}
-            var message=Message(text:text,kind:kind,data:data,target:target,replyTo:replyTo)
+            var message=Message(text:text,kind:kind,data:data,target:target,replyTo:replyTo,chatID:peer.id)
             if let target {
-                guard let original=state.messages.first(where:{$0.id==target}),original.mine,original.visible,
+                guard let original=activeMessages.first(where:{$0.id==target}),original.mine,original.visible,
                       kind=="delete" || (kind=="edit" && original.kind=="text" && !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) else {return false}
             }
             // Ordinary text must never carry profile images or a banner.
@@ -441,10 +448,11 @@ enum Vault {
     }
     func applyChange(_ event: Message) {
         guard let target=event.target, event.kind=="edit" || event.kind=="delete" else {return}
-        guard let index=state.messages.firstIndex(where:{$0.id==target}) else {
-            if let previous=state.pendingChanges?[target],previous.kind=="delete" || (event.kind=="edit" && previous.date>=event.date) {return}
+        guard let index=state.messages.firstIndex(where:{$0.id==target && ($0.chatID ?? state.peer?.id)==(event.chatID ?? state.peer?.id)}) else {
+            let changeKey=(event.chatID ?? state.peer?.id ?? "")+":"+target
+            if let previous=state.pendingChanges?[changeKey] ?? state.pendingChanges?[target],previous.kind=="delete" || (event.kind=="edit" && previous.date>=event.date) {return}
             if state.pendingChanges == nil {state.pendingChanges=[:]}
-            state.pendingChanges?[target]=event
+            state.pendingChanges?[changeKey]=event
             return
         }
         let original=state.messages[index]
@@ -485,7 +493,7 @@ enum Vault {
                 }
                 if complete {
                     state.outbox?.removeAll {$0.id==pending.id}
-                    if let index=state.messages.firstIndex(where:{$0.id==pending.id}) {state.messages[index].delivery=nil}
+                    if let index=state.messages.firstIndex(where:{$0.id==pending.id && $0.chatID==pending.recipient && $0.mine}) {state.messages[index].delivery=nil}
                 }
                 try save();retryCount=0;nextSendAttempt = .distantPast
             } catch {
@@ -496,10 +504,10 @@ enum Vault {
         }
     }
     private var pendingProfileIDs: Set<String> {
-        Set(state.messages.filter {$0.kind=="profile" && $0.delivery=="pending"}.map(\.id))
+        Set(activeMessages.filter {$0.kind=="profile" && $0.delivery=="pending"}.map(\.id))
     }
     var profileUploadProgress: Double? {
-        let profileIDs=Set(state.messages.filter {$0.kind == "profile"}.map(\.id))
+        let profileIDs=Set(activeMessages.filter {$0.kind == "profile"}.map(\.id))
         guard let pending=state.outbox?.last(where:{profileIDs.contains($0.id)}) else {return nil}
         let size=pending.pieceSize ?? 32768
         let count=max(1,(pending.envelope.body.utf8.count+size-1)/size)
@@ -554,7 +562,6 @@ enum Vault {
             var ids=[String](),changed=false
             var downloadedLarge=false
             for envelope in inbox.messages {
-                if state.messages.contains(where:{$0.id==envelope.id}) {ids.append(envelope.id);continue}
                 var body=envelope.body
                 if let count=envelope.parts {
                     if downloadedLarge {continue}
@@ -576,16 +583,15 @@ enum Vault {
                     body=(0..<count).compactMap {pieces[$0]}.joined()
                 }
                 guard let data=Data(base64Encoded:body) else {continue}
-                guard let plain=try? ChaChaPoly.open(ChaChaPoly.SealedBox(combined:data),using:sharedKey(),authenticating:Data(envelope.id.utf8)), var message=try? JSONDecoder().decode(Message.self,from:plain) else {continue}
-                guard message.id==envelope.id else {continue}
-                message.mine=false;message.delivery=nil
-                if let profile=message.profile,message.date >= (state.remoteProfileDate ?? .distantPast) {state.remoteProfile=profile;state.remoteProfileDate=message.date}
-                message.profile=nil
-                if message.kind=="edit" || message.kind=="delete" {applyChange(message)}
-                else {
-                    state.messages.append(message)
-                    if let change=state.pendingChanges?.removeValue(forKey:message.id) {applyChange(change)}
+                var decoded: (Message,Invite)?
+                for contact in allPeers {
+                    guard let key=try? sharedKey(for:contact),
+                          let plain=try? ChaChaPoly.open(ChaChaPoly.SealedBox(combined:data),using:key,authenticating:Data(envelope.id.utf8)),
+                          let message=try? JSONDecoder().decode(Message.self,from:plain),message.id==envelope.id else {continue}
+                    decoded=(message,contact);break
                 }
+                guard let (message,contact)=decoded else {continue}
+                receive(message,from:contact)
                 ids.append(envelope.id);downloads.removeValue(forKey:envelope.id);attachmentProgress=downloads.isEmpty ? nil:attachmentProgress;changed=true
             }
             if changed {state.messages.sort {$0.date<$1.date}}
@@ -608,4 +614,89 @@ enum Vault {
         } catch { self.error=error.localizedDescription }
     }
     func play(_ data: Data) { do { player=try AVAudioPlayer(data:data); player?.play() } catch { self.error=error.localizedDescription } }
+}
+
+extension Chat {
+    var allPeers: [Invite] {
+        var result=state.contacts ?? []
+        if let peer=state.peer,!result.contains(where:{$0.id==peer.id}) {result.append(peer)}
+        return result.sorted {$0.id < $1.id}
+    }
+    var activeMessages: [Message] {messages(for:state.peer?.id)}
+    func messages(for id: String?) -> [Message] {
+        guard let id else {return []}
+        return state.messages.filter {($0.chatID ?? state.peer?.id)==id}
+    }
+    func profile(for peer: Invite) -> Profile {
+        state.peer?.id==peer.id ? state.remoteProfile:(state.remoteProfiles?[peer.id] ?? Profile(name:peer.name))
+    }
+    func unread(for peer: Invite) -> Int {
+        messages(for:peer.id).filter {!$0.mine && $0.visible && $0.date > (state.lastReadByPeer?[peer.id] ?? .distantPast)}.count
+    }
+    func migrateChats() {
+        if state.contacts==nil {state.contacts=[]}
+        if let peer=state.peer,!state.contacts!.contains(where:{$0.id==peer.id}) {state.contacts?.append(peer)}
+        for index in state.messages.indices where state.messages[index].chatID==nil {
+            state.messages[index].chatID=state.peer?.id ?? "__unassigned__"
+        }
+        if state.remoteProfiles==nil {state.remoteProfiles=[:]}
+        if state.remoteProfileDates==nil {state.remoteProfileDates=[:]}
+        if state.lastReadByPeer==nil {state.lastReadByPeer=[:]}
+        if state.archivedPeers==nil {state.archivedPeers=[]}
+        if let changes=state.pendingChanges {
+            var migrated=[String:Message]()
+            for (_,var event) in changes {event.chatID=event.chatID ?? state.peer?.id ?? "__unassigned__";if let target=event.target {migrated[event.chatID!+":"+target]=event}}
+            state.pendingChanges=migrated
+        }
+        if let peer=state.peer {
+            state.remoteProfiles?[peer.id]=state.remoteProfile
+            if let date=state.remoteProfileDate {state.remoteProfileDates?[peer.id]=date}
+            if let date=state.lastReadAt {state.lastReadByPeer?[peer.id]=date}
+            if state.archived==true {state.archivedPeers?.insert(peer.id)}
+        }
+    }
+    func validatePeerKey(_ peer: Invite) throws {
+        let publicKey=try Curve25519.KeyAgreement.PublicKey(rawRepresentation:peer.key)
+        let probe=try Curve25519.KeyAgreement.PrivateKey(rawRepresentation:Data(repeating:1,count:32))
+        _ = try probe.sharedSecretFromKeyAgreement(with:publicKey)
+    }
+    func rememberPeer(_ peer: Invite) throws {
+        guard peer.id != state.account?.id,peer.id.range(of:"^[A-Za-z0-9_-]{16,128}$",options:.regularExpression) != nil else {throw URLError(.badURL)}
+        try validatePeerKey(peer)
+        if let known=allPeers.first(where:{$0.id==peer.id}) {
+            guard known.key==peer.key else {throw NSError(domain:"security",code:1,userInfo:[NSLocalizedDescriptionKey:"Ключ контакта изменился. Контакт не заменён. Сверьте код безопасности с собеседником."])}
+            return
+        }
+        guard allPeers.count<256 else {throw NSError(domain:"contacts",code:1,userInfo:[NSLocalizedDescriptionKey:"Достигнут предел 256 контактов."])}
+        migrateChats();state.contacts?.append(peer)
+    }
+    @discardableResult func selectPeer(_ id: String) -> Bool {
+        guard !recording else {error="Сначала завершите запись голосового сообщения.";return false}
+        guard let peer=allPeers.first(where:{$0.id==id}) else {return false}
+        migrateChats()
+        guard state.peer?.id != id else {return true}
+        state.peer=peer
+        state.remoteProfile=state.remoteProfiles?[id] ?? Profile(name:peer.name)
+        state.remoteProfileDate=state.remoteProfileDates?[id]
+        state.lastReadAt=state.lastReadByPeer?[id]
+        state.archived=state.archivedPeers?.contains(id) == true
+        state.lastProfileHash=nil;state.profilePublishedAt=nil;checkedProfile=nil;peerOnline=nil
+        persist();return true
+    }
+    func receive(_ incoming: Message,from peer: Invite) {
+        var message=incoming;message.mine=false;message.chatID=peer.id;message.delivery=nil
+        if let profile=message.profile,message.date >= (state.remoteProfileDates?[peer.id] ?? .distantPast) {
+            if state.remoteProfiles==nil {state.remoteProfiles=[:]};if state.remoteProfileDates==nil {state.remoteProfileDates=[:]}
+            state.remoteProfiles?[peer.id]=profile;state.remoteProfileDates?[peer.id]=message.date
+            if state.peer?.id==peer.id {state.remoteProfile=profile;state.remoteProfileDate=message.date}
+        }
+        message.profile=nil
+        if message.kind=="edit" || message.kind=="delete" {applyChange(message)}
+        else if !state.messages.contains(where:{$0.id==message.id && $0.chatID==peer.id}) {
+            state.messages.append(message)
+            if let change=state.pendingChanges?.removeValue(forKey:peer.id+":"+message.id) ?? state.pendingChanges?.removeValue(forKey:message.id) {
+                if (change.chatID ?? peer.id)==peer.id {applyChange(change)}
+            }
+        }
+    }
 }

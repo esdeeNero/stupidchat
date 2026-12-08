@@ -26,3 +26,31 @@ test('same accounts, encrypted delivery, media, history merge, edits and deletio
  const stranger=client();stranger.state.server=a.state.server;stranger.state.account=b.state.account;await assert.rejects(stranger.request('selfhistory/'+a.state.account.id),error=>error.status===401);
 });
 test('manifest, cache, source and icons form a self-contained installable shell',async()=>{const manifest=JSON.parse(await readFile('public/manifest.webmanifest','utf8'));assert.equal(manifest.display,'standalone');assert.equal(manifest.start_url,'./');for(const icon of manifest.icons)assert.ok((await readFile('public/'+icon.src)).length>0);const sw=await readFile('public/sw.js','utf8');assert.ok(sw.includes("event.request.method!=='GET'"));assert.ok(sw.includes('origin!==self.location.origin'));const html=await readFile('public/index.html','utf8');assert.ok(html.includes('Content-Security-Policy'));assert.ok(!html.includes('unsafe-inline'));});
+test('multiple chats isolate keys, inactive history, edits and pinned identities',async()=>{
+ const a=client(),b=client(),c=client(),password='correct-password-123';
+ for(const [user,name] of [[a,'multi_alice'],[b,'multi_bob'],[c,'multi_carol']])await user.login(name,password,true);
+ await a.addPeer(await a.lookup('multi_bob'));await a.addPeer(await a.lookup('multi_carol'));
+ await b.addPeer(await b.lookup('multi_alice'));await c.addPeer(await c.lookup('multi_alice'));
+ const bob=a.peers().find(p=>p.id===b.state.account.id),carol=a.peers().find(p=>p.id===c.state.account.id);
+ const keyB=await a.peerKey(bob),keyC=await a.peerKey(carol);assert.notEqual(b64(keyB),b64(keyC));
+ await a.selectPeer(bob.id);await a.queue('Only Bob');const queued=a.state.outbox[0],mid=queued.id;
+ assert.throws(()=>open(queued.body,keyC,mid));await a.flush();await b.inbox();assert.equal(b.activeMessages()[0].text,'Only Bob');
+ await a.selectPeer(carol.id);assert.ok(!a.activeMessages().some(m=>m.text==='Only Bob'));
+ await b.queue('From Bob');await b.flush();await a.inbox();assert.ok(!a.activeMessages().some(m=>m.text==='From Bob'));assert.ok(a.activeMessages(bob.id).some(m=>m.text==='From Bob'));
+ const forged={id:crypto.randomUUID(),kind:'edit',text:'Forged edit',date:9999999999,mine:true,target:mid,chatID:carol.id};
+ await b.request('send/'+a.state.account.id,{id:forged.id,body:seal(forged,await b.peerKey(b.state.peer),forged.id)});await a.inbox();assert.equal(a.activeMessages(bob.id).find(m=>m.id===mid).text,'Only Bob');
+ a.state.messages.push({id:'carol-private',kind:'text',text:'Carol private',date:100,mine:false,chatID:carol.id});
+ const deletion={id:crypto.randomUUID(),kind:'delete',text:'',date:9999999999,mine:true,target:'carol-private',chatID:carol.id};
+ await b.request('send/'+a.state.account.id,{id:deletion.id,body:seal(deletion,await b.peerKey(b.state.peer),deletion.id)});await a.inbox();assert.ok(!a.activeMessages(carol.id).find(m=>m.id==='carol-private').deleted);
+ await assert.rejects(a.addPeer({id:'invalid-zero-key',key:b64(new Uint8Array(32)),name:'Invalid'}));
+ await assert.rejects(a.addPeer({...bob,key:b64(random(32))}),/Ключ контакта изменился/);assert.equal(a.peers().find(p=>p.id===bob.id).key,bob.key);
+ await a.selectPeer(bob.id);const racing=a.queue('Intended Bob');await a.selectPeer(carol.id);await racing;assert.equal(a.state.outbox.at(-1).recipient,bob.id);assert.equal(a.state.messages.at(-1).chatID,bob.id);
+ for(let i=0;i<12;i++)await a.syncHistory();
+ const other=client();await other.login('multi_alice',password);for(let i=0;i<12;i++)await other.syncHistory();assert.equal(other.peers().length,2);
+ await other.selectPeer(bob.id);assert.ok(other.activeMessages().some(m=>m.text==='Only Bob'));assert.ok(!other.activeMessages().some(m=>m.id==='carol-private'));
+ for(let i=0;i<6;i++){await a.syncHistory();await other.syncHistory();}
+ const revision=(await a.request('selfhistory/'+a.state.account.id)).revision;
+ await other.selectPeer(carol.id);await a.selectPeer(bob.id);
+ for(let i=0;i<6;i++){await a.syncHistory();await other.syncHistory();}
+ assert.equal((await a.request('selfhistory/'+a.state.account.id)).revision,revision,'Selecting different chats must not re-upload history');
+});

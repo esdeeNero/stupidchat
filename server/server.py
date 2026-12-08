@@ -12,6 +12,7 @@ from urllib.parse import urlsplit, parse_qs
 DB=os.environ.get('TIHO_DB',os.path.join(os.path.dirname(__file__),'relay.sqlite3'))
 LIMIT=28*1024*1024;QUOTA=256*1024*1024;PIECE=32768
 ACCESS_KEY=os.environ.get('TIHO_ACCESS_KEY','');lock=threading.Lock()
+ACCOUNT_LIMIT=max(1,min(10000,int(os.environ.get('TIHO_ACCOUNT_LIMIT','1024'))))
 WEB_ORIGINS=set(os.environ.get('TIHO_WEB_ORIGINS','https://esdeenero.github.io').split(','))
 def connect():
     db=sqlite3.connect(DB);db.execute('PRAGMA secure_delete=ON');return db
@@ -142,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif path==['register'] and method=='POST':
                     recent=[t for t in enroll_attempts.get(self.client_address[0],[]) if t>time.time()-3600]
                     if public_enroll and len(recent)>=5:result=(429,{'error':'Слишком много регистраций. Попробуйте позже.'})
-                    elif db.execute('SELECT count(*) FROM accounts').fetchone()[0]>=64:result=(429,{'error':'Account limit'})
+                    elif db.execute('SELECT count(*) FROM accounts').fetchone()[0]>=ACCOUNT_LIMIT:result=(429,{'error':'Account limit'})
                     else:
                         if public_enroll:enroll_attempts[self.client_address[0]]=recent+[time.time()]
                         ident=secrets.token_urlsafe(24);token=secrets.token_urlsafe(32)
