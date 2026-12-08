@@ -87,7 +87,7 @@ struct Avatar: View {
 struct RootView: View {
     @EnvironmentObject var chat: Chat
     @Environment(\.scenePhase) var phase
-    @State private var selected=1
+    @SwiftUI.State private var selected=1
     var body: some View {
         Group {
         if chat.authLocked || chat.state.username == nil {NavigationStack {AuthenticationView()}} else {
@@ -109,10 +109,10 @@ struct ChatListView: View {
     @AppStorage("palette") private var palette = Palette.ocean
     private var accent: Color { palette.color }
     @EnvironmentObject var chat: Chat
-    @State private var search=""
-    @State private var filter="Все"
-    @State private var addContact=false
-    @State private var archives=false
+    @SwiftUI.State private var search=""
+    @SwiftUI.State private var filter="Все"
+    @SwiftUI.State private var addContact=false
+    @SwiftUI.State private var archives=false
     var body: some View {
         NavigationStack {
             VStack(spacing:0) {
@@ -202,12 +202,12 @@ struct ConversationRow: View {
 }
 struct ContactsView: View {
     @EnvironmentObject var chat: Chat
-    @State private var search=""
-    @State private var add=false
+    @SwiftUI.State private var search=""
+    @SwiftUI.State private var add=false
     var body: some View {
         NavigationStack {
             List {
-                Button { add=true } label: { Label("Добавить по приглашению",systemImage:"person.badge.plus") }
+                Button { add=true } label: { Label("Найти по @логину",systemImage:"person.badge.plus") }
                 if chat.state.peer != nil && (search.isEmpty || chat.state.remoteProfile.name.localizedCaseInsensitiveContains(search)) {
                     NavigationLink { PeerProfileView() } label: {
                         HStack(spacing:14) { Avatar(profile:chat.state.remoteProfile); VStack(alignment:.leading,spacing:4) { Text(chat.state.remoteProfile.name).font(.headline); Text(chat.state.remoteProfile.bio).font(.caption).foregroundStyle(.secondary).lineLimit(1) } }
@@ -240,19 +240,19 @@ struct ConversationView: View {
     @AppStorage("palette") private var palette = Palette.ocean
     private var accent: Color { palette.color }
     @EnvironmentObject var chat: Chat
-    @State private var text=""
-    @State private var selection: PhotosPickerItem?
-    @State private var filePicker=false
-    @State private var preview: URL?
-    @State private var showVideo=false
-    @State private var profile=false
-    @State private var search=""
-    @State private var editing: Message?
-    @State private var replacement=""
-    @State private var removing: Message?
-    @State private var searching=false
-    @State private var reply: Message?
-    @State private var favorites=false
+    @SwiftUI.State private var text=""
+    @SwiftUI.State private var selection: PhotosPickerItem?
+    @SwiftUI.State private var filePicker=false
+    @SwiftUI.State private var preview: URL?
+    @SwiftUI.State private var showVideo=false
+    @SwiftUI.State private var profile=false
+    @SwiftUI.State private var search=""
+    @SwiftUI.State private var editing: Message?
+    @SwiftUI.State private var replacement=""
+    @SwiftUI.State private var removing: Message?
+    @SwiftUI.State private var searching=false
+    @SwiftUI.State private var reply: Message?
+    @SwiftUI.State private var favorites=false
     @FocusState private var composing: Bool
     var body: some View {
         ZStack {
@@ -408,6 +408,9 @@ struct SettingsView: View {
                     }
                 }
                 Section("Аккаунт") {
+                    if chat.legacyMessageCount>0 {
+                        NavigationLink("Восстановить прежнюю переписку · "+String(chat.legacyMessageCount)) {AuthenticationView()}
+                    }
                     if let username=chat.state.username {
                         LabeledContent("Логин",value:username)
                         Button("Выйти") {Task {await chat.logout()}}.disabled(chat.busy)
@@ -425,7 +428,7 @@ struct SettingsView: View {
                 Section {
                     HStack(spacing:14) {
                         Image("StupidLogo").resizable().frame(width:46,height:46).clipShape(RoundedRectangle(cornerRadius:11))
-                        VStack(alignment:.leading,spacing:4) {Text("stupidchat").font(.headline);Text("Версия 0.7.0").font(.caption).foregroundStyle(.secondary)}
+                        VStack(alignment:.leading,spacing:4) {Text("stupidchat").font(.headline);Text("Версия 0.8.0").font(.caption).foregroundStyle(.secondary)}
                     }.padding(.vertical,4)
                     Text("Переписка загружается при открытии приложения.").font(.caption).foregroundStyle(.secondary)
                 }
@@ -442,8 +445,8 @@ struct SettingsLabel: View {
 struct EditProfileView: View {
     @EnvironmentObject var chat: Chat
     @Environment(\.dismiss) private var dismiss
-    @State private var avatar: PhotosPickerItem?
-    @State private var banner: PhotosPickerItem?
+    @SwiftUI.State private var avatar: PhotosPickerItem?
+    @SwiftUI.State private var banner: PhotosPickerItem?
     var body: some View {
         Form {
             Section {ProfileHeader(profile:chat.state.profile).listRowInsets(EdgeInsets())}
@@ -500,11 +503,28 @@ struct PeerProfileView: View {
 }
 struct ConnectionView: View {
     @EnvironmentObject var chat: Chat
-    @State private var serverAddress=""
-    @State private var accessKey=""
-    @State private var invite=""
+    @SwiftUI.State private var serverAddress=""
+    @SwiftUI.State private var accessKey=""
+    @SwiftUI.State private var invite=""
+    @SwiftUI.State private var tag=""
+    @SwiftUI.State private var found: Invite?
+    @SwiftUI.State private var finding=false
     var body: some View {
             Form {
+                Section("Найти человека") {
+                    TextField("@логин",text:$tag).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Найти") {finding=true;Task {found=await chat.findUser(tag);finding=false}}.disabled(finding || tag.isEmpty)
+                    if let found {
+                        Text(found.name).font(.headline)
+                        if chat.state.peer==nil {
+                            Button("Добавить и написать") {
+                                if let data=try? JSONEncoder().encode(found) {chat.addPeer(data.base64EncodedString())}
+                            }
+                        } else if chat.state.peer?.id==found.id {
+                            NavigationLink("Открыть чат") {ConversationView()}
+                        } else {Text("Сейчас поддерживается один собеседник. Текущий чат сохранён.").font(.caption)}
+                    }
+                }
                 Section("Сервер") {
                     TextField("https://адрес-сервера",text:$serverAddress).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("Ключ доступа к частному серверу",text:$accessKey).textInputAutocapitalization(.never).autocorrectionDisabled()

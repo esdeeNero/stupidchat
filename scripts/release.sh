@@ -6,7 +6,7 @@ mkdir -p "$release_dir"
 release_dir="$(cd "$release_dir" && pwd)"
 build_dir="$(mktemp -d)"
 trap 'rm -rf "$build_dir"' EXIT
-version=0.7.0
+version=0.8.0
 : "${MAC_SIGNING_IDENTITY:?Set a Developer ID Application signing identity for public Mac releases}"
 : "${DEVELOPMENT_TEAM:?Set the signing team}"
 for platform in ios mac; do

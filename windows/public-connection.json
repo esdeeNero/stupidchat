@@ -1,0 +1,8 @@
+{
+  "server": "https://9f5f381f6e752d.app.lhr.life",
+  "discovery": [
+    "https://raw.githubusercontent.com/esdeeNero/stupidchat/relay-endpoint/relay.json",
+    "https://api.github.com/repos/esdeeNero/stupidchat/contents/relay.json?ref=relay-endpoint"
+  ],
+  "publicKey": "Mc2Oewe3VaDy5fQmKpOZOqBQ6lqzl/byHWcepU/ziA8="
+}

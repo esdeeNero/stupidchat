@@ -18,7 +18,7 @@ import UserNotifications
 
 struct PushSettings: View {
     @AppStorage("pushEnabled") private var enabled = false
-    @State private var note = ""
+    @SwiftUI.State private var note = ""
     var body: some View {
         Section("Уведомления") {
             if PushRegistration.supported { Toggle("Новые сообщения", isOn: $enabled)

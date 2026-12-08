@@ -18,6 +18,12 @@ CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY, mailbox TEXT, expir
 """)
 
 
+def token_account(db, token):
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    row=db.execute("SELECT id FROM accounts WHERE token=? UNION SELECT mailbox FROM sessions WHERE digest=? AND expires>? LIMIT 1",(digest,digest,time.time())).fetchone()
+    return row[0] if row else None
+
+
 def valid_token(db, mailbox, token):
     digest = hashlib.sha256(token.encode()).hexdigest()
     legacy = db.execute("SELECT token FROM accounts WHERE id=?", (mailbox,)).fetchone()
@@ -27,7 +33,7 @@ def valid_token(db, mailbox, token):
 
 
 def handle(path, payload, token, client, connect, lock):
-    if path not in ("signup", "login", "logout"):
+    if path not in ("signup", "login", "logout", "recover"):
         return 404, {"error": "Not found"}
     if path == "logout":
         with lock, connect() as db:
@@ -77,6 +83,28 @@ def handle(path, payload, token, client, connect, lock):
         if row is None or not secrets.compare_digest(candidate, row[2]):
             return 401, {"error": "Неверный логин или пароль."}
         mailbox, _, _, vault = row
+        if path == "recover":
+            legacy=payload.get("mailbox")
+            replacement=payload.get("vault")
+            proof=payload.get("legacyToken",token)
+            if not isinstance(legacy,str) or not isinstance(proof,str) or not isinstance(replacement,str) or len(replacement)>16384:
+                return 400, {"error":"Invalid recovery request"}
+            try:
+                if len(base64.b64decode(replacement,validate=True))<60:raise ValueError()
+            except ValueError:
+                return 400, {"error":"Invalid encrypted vault"}
+            with lock, connect() as db:
+                if not valid_token(db,legacy,proof):
+                    return 401, {"error":"Не удалось подтвердить владение старым адресом"}
+                owner=db.execute("SELECT username FROM logins WHERE mailbox=?",(legacy,)).fetchone()
+                if owner and owner[0] != username:
+                    return 409, {"error":"Старый адрес уже привязан к другому логину"}
+                current=db.execute("SELECT mailbox FROM logins WHERE username=?",(username,)).fetchone()
+                if not current or current[0] != mailbox:
+                    return 409, {"error":"Аккаунт изменился, повторите вход"}
+                db.execute("UPDATE logins SET mailbox=?,vault=? WHERE username=?",(legacy,replacement,username))
+                db.execute("DELETE FROM sessions WHERE mailbox IN (?,?)",(mailbox,legacy))
+                mailbox,vault=legacy,replacement
     session = secrets.token_urlsafe(32)
     with lock, connect() as db:
         db.execute("DELETE FROM sessions WHERE expires<?", (time.time(),))

@@ -60,6 +60,32 @@ import CryptoKit
         XCTAssertEqual(first.state.profile,second.state.profile)
         XCTAssertEqual(first.state.account?.id,second.state.account?.id)
     }
+    func testLegacyMailboxBindsToRegisteredLogin() async throws {
+        let legacy=Chat(),original=Chat().state
+        defer {legacy.state=original;legacy.persist();UserDefaults.standard.set(false,forKey:"authLocked")}
+        legacy.state=State();legacy.state.server="http://127.0.0.1:18788"
+        legacy.state.automaticEndpoint=false;legacy.state.relayAccessKey="upgrade-test"
+        await legacy.register()
+        let oldAddress=try XCTUnwrap(legacy.state.account?.id)
+        legacy.state.messages=[Message(text:"Прежняя переписка")]
+        try legacy.save()
+        let registered=Chat()
+        registered.state=State();registered.state.server=legacy.state.server
+        registered.state.automaticEndpoint=false;registered.state.relayAccessKey="upgrade-test"
+        let name="r_"+UUID().uuidString.replacingOccurrences(of:"-",with:"").prefix(20)
+        let created=await registered.authenticate(username:name,password:"correct-password-123",signup:true)
+        XCTAssertTrue(created,registered.error)
+        XCTAssertNotEqual(registered.state.account?.id,oldAddress)
+        let recovered=await legacy.authenticate(username:name,password:"correct-password-123",signup:false)
+        XCTAssertTrue(recovered,legacy.error)
+        XCTAssertEqual(legacy.state.account?.id,oldAddress)
+        XCTAssertEqual(legacy.state.messages.first?.text,"Прежняя переписка")
+        XCTAssertEqual(legacy.state.username,name)
+        XCTAssertEqual(legacy.legacyMessageCount,0)
+        let subsequent=await legacy.authenticate(username:name,password:"correct-password-123",signup:false)
+        XCTAssertTrue(subsequent,legacy.error)
+        XCTAssertEqual(legacy.state.account?.id,oldAddress)
+    }
     func testPasswordVaultRejectsWrongPasswordAndTampering() throws {
         let plain=try JSONEncoder().encode(IdentityVault(identity:Data(repeating:7,count:32),name:"Test"))
         let sealed=try PasswordVault.seal(plain,password:"correct-password-123")

@@ -1,0 +1,87 @@
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]))
+from core import Client, b64, un64, vault_open, vault_seal, encode
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+
+class ProtocolTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp=tempfile.TemporaryDirectory()
+        server=pathlib.Path(__file__).resolve().parents[2]/"server/server.py"
+        cls.process=subprocess.Popen([sys.executable,str(server)],env={
+            **os.environ,"PORT":"18789","TIHO_DB":cls.temp.name+"/relay.sqlite3","TIHO_ACCESS_KEY":"desktop-test"},stdout=subprocess.DEVNULL)
+        for _ in range(60):
+            try:
+                cls.client().request("health");return
+            except Exception:time.sleep(.1)
+        raise RuntimeError("Test relay did not start")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.process.terminate();cls.process.wait(timeout=10);cls.temp.cleanup()
+
+    @staticmethod
+    def client():
+        client=Client(load=False)
+        client.config={}
+        client.state["server"]="http://127.0.0.1:18789"
+        client.state["accessKey"]="desktop-test"
+        client.save=lambda:None
+        return client
+
+    def test_password_vault_rejects_bad_password(self):
+        key=os.urandom(32)
+        sealed=vault_seal(key,"Test","correct-password-123")
+        self.assertEqual(un64(vault_open(sealed,"correct-password-123")["identity"]),key)
+        with self.assertRaises(Exception):vault_open(sealed,"incorrect-password-123")
+
+    def test_login_tags_and_encrypted_text_edit_delete(self):
+        a,b=self.client(),self.client()
+        a.login("desktop_alice","correct-password-123",True)
+        b.login("desktop_bob","correct-password-123",True)
+        a.add_peer(a.lookup("@desktop_bob"));b.add_peer(b.lookup("desktop_alice"))
+        self.assertEqual(a.shared_key(),b.shared_key())
+        a.queue("Секретное сообщение")
+        mid=a.state["messages"][0]["id"]
+        cipher=un64(a.state["outbox"][0]["body"])
+        self.assertNotIn("Секретное".encode(),cipher)
+        a.flush_one();b.poll()
+        self.assertEqual(b.state["messages"][0]["text"],"Секретное сообщение")
+        a.queue("Изменено",kind="edit",target=mid);a.flush_one();b.poll()
+        self.assertEqual(b.state["messages"][0]["text"],"Изменено")
+        a.queue(kind="delete",target=mid);a.flush_one();b.poll()
+        self.assertTrue(b.state["messages"][0]["deleted"])
+        # Login does not require the private registration gate key.
+        c=self.client();c.state["accessKey"]=""
+        c.login("desktop_alice","correct-password-123")
+        self.assertEqual(c.public_key(),a.public_key())
+        self.assertEqual(c.state["account"]["id"],a.state["account"]["id"])
+
+    def test_windows_profile_decrypts_account_snapshot(self):
+        a=self.client();a.login("desktop_profile","correct-password-123",True)
+        import hashlib
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+        from cryptography.hazmat.primitives import hashes
+        key=HKDF(algorithm=hashes.SHA256(),length=32,salt=b"stupidchat-self-profile-v1",info=a.state["account"]["id"].encode()).derive(un64(a.state["identity"]))
+        mid="profile-vector";nonce=os.urandom(12)
+        profile={"name":"Shared","bio":"Same profile","avatar":b64(os.urandom(18000))}
+        body=b64(nonce+ChaCha20Poly1305(key).encrypt(nonce,encode({"profile":profile}),mid.encode()))
+        pieces=[body[i:i+8192] for i in range(0,len(body),8192)]
+        for i,piece in enumerate(pieces):
+            a.request("selfchunk/"+a.state["account"]["id"],{"id":mid,"base":0,"index":i,"total":len(pieces),"body":piece})
+        for _ in range(10):
+            a.sync_profile()
+            if a.state["profile"]==profile:break
+        self.assertEqual(a.state["profile"],profile)
+
+
+if __name__=="__main__":unittest.main()

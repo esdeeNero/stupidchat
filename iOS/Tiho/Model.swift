@@ -50,6 +50,8 @@ enum Vault {
     var accountProfileDownloadID: String?
     var accountProfilePieces: [Int:String] = [:]
     private var polling=false
+    private var directoryPublished=false
+    @Published private var storedLegacyCount=0
     private var outboxTask: Task<Void,Never>?
     private var nextSendAttempt=Date.distantPast
     private var retryCount=0
@@ -97,9 +99,10 @@ enum Vault {
             }
             if Deployment.legacyURLs.contains(state.server) { state.server=Deployment.serverURL; try save() }
             var values=URLResourceValues(); values.isExcludedFromBackup=true; var directory=file.deletingLastPathComponent(); try directory.setResourceValues(values)
+            storedLegacyCount=(try? legacyAccount()?.state.messages.filter(\.visible).count) ?? 0
             if ProcessInfo.processInfo.arguments.contains("--storage-check") {
                 try save()
-                NSLog("STUPIDCHAT_STORAGE_CHECK_OK")
+                NSLog("STUPIDCHAT_STORAGE_CHECK_OK legacyMessages=%ld",legacyMessageCount)
             }
         } catch {
             NSLog("STUPIDCHAT_STORAGE_CHECK_FAILED %ld", (error as NSError).code)
@@ -237,7 +240,15 @@ enum Vault {
                 payload["vault"]=try await Task.detached {try PasswordVault.seal(plain,password:password)}.value
                 payload["mailbox"]=account.id
             }
-            let reply: LoginReply=try await request(signup ? "auth/signup":"auth/login",body:JSONEncoder().encode(payload))
+            var reply: LoginReply=try await request(signup ? "auth/signup":"auth/login",body:JSONEncoder().encode(payload))
+            if !signup,let legacy=try legacyAccount(),let old=legacy.state.account,old.id != reply.id {
+                let plain=try JSONEncoder().encode(IdentityVault(identity:legacy.identity,name:legacy.state.profile.name,peer:legacy.state.peer))
+                let replacement=try await Task.detached {try PasswordVault.seal(plain,password:password)}.value
+                let recovery=["username":name,"password":password,"mailbox":old.id,"legacyToken":old.token,"vault":replacement]
+                reply=try await request("auth/recover",body:JSONEncoder().encode(recovery))
+                // Keep the recovered local state available to the normal account switch below.
+                try saveAccountArchive(legacy)
+            }
             let plain=try await Task.detached {try PasswordVault.open(reply.vault,password:password)}.value
             let vault=try JSONDecoder().decode(IdentityVault.self,from:plain)
             let restored=try Curve25519.KeyAgreement.PrivateKey(rawRepresentation:vault.identity)
@@ -264,13 +275,17 @@ enum Vault {
                 state.profile.name=vault.name;state.peer=vault.peer
                 state.accountProfileHash=try profileHash()
             }
-            if signup {state.accountProfileDirty=true;state.accountProfileImported=false}
-            do {try save()} catch {
+            if signup || (switched && !state.messages.isEmpty) {state.accountProfileDirty=true;state.accountProfileImported=false}
+            do {
+                try save()
+                try saveAccountArchive(LocalAccountArchive(state:state,identity:restored.rawRepresentation))
+            } catch {
                 state=previousState
                 if let previous=previousIdentity?.rawRepresentation {_ = SecItemUpdate(query as CFDictionary,[kSecValueData as String:previous] as CFDictionary)}
                 throw error
             }
-            identity=restored;accountProfilePieces=[:];accountProfileDownloadID=nil;authLocked=false;UserDefaults.standard.set(false,forKey:"authLocked")
+            storedLegacyCount=(try? legacyAccount()?.state.messages.filter(\.visible).count) ?? 0
+            identity=restored;directoryPublished=false;accountProfilePieces=[:];accountProfileDownloadID=nil;authLocked=false;UserDefaults.standard.set(false,forKey:"authLocked")
             return true
         } catch {self.error="Не удалось войти. "+error.localizedDescription;return false}
     }
@@ -293,10 +308,45 @@ enum Vault {
         return file.deletingLastPathComponent().appendingPathComponent("account-"+name+".sealed")
     }
     private func archiveLocalAccount(identity: Data) throws {
-        guard let key=storageKey,let account=state.account else {throw URLError(.userAuthenticationRequired)}
-        let plain=try JSONEncoder().encode(LocalAccountArchive(state:state,identity:identity))
+        try saveAccountArchive(LocalAccountArchive(state:state,identity:identity))
+    }
+    private func saveAccountArchive(_ archive: LocalAccountArchive) throws {
+        guard let key=storageKey,let account=archive.state.account else {throw URLError(.userAuthenticationRequired)}
+        let plain=try JSONEncoder().encode(archive)
         let cipher=try AES.GCM.seal(plain,using:key).combined!
         try cipher.write(to:archiveURL(account.id),options:[.atomic,.completeFileProtection])
+    }
+    func legacyAccount() throws -> LocalAccountArchive? {
+        var candidates=[LocalAccountArchive]()
+        if state.username==nil,let identity,state.account != nil,!state.messages.isEmpty {
+            candidates.append(LocalAccountArchive(state:state,identity:identity.rawRepresentation))
+        }
+        guard let key=storageKey else {return candidates.first}
+        for url in try FileManager.default.contentsOfDirectory(at:file.deletingLastPathComponent(),includingPropertiesForKeys:nil)
+            where url.lastPathComponent.hasPrefix("account-") && url.pathExtension=="sealed" {
+            let plain=try AES.GCM.open(AES.GCM.SealedBox(combined:Data(contentsOf:url)),using:key)
+            let archive=try JSONDecoder().decode(LocalAccountArchive.self,from:plain)
+            if archive.state.username==nil,!archive.state.messages.isEmpty {candidates.append(archive)}
+        }
+        return candidates.max {a,b in a.state.messages.filter(\.visible).count < b.state.messages.filter(\.visible).count}
+    }
+    var legacyMessageCount: Int {storedLegacyCount}
+    func publishDirectoryIfNeeded() async {
+        guard !directoryPublished,let account=state.account,let identity,state.username != nil else {return}
+        do {
+            let _: OK=try await request("directory/\(account.id)",body:JSONEncoder().encode(["key":identity.publicKey.rawRepresentation.base64EncodedString()]))
+            directoryPublished=true
+        } catch { }
+    }
+    func findUser(_ tag: String) async -> Invite? {
+        guard let account=state.account else {return nil}
+        let name=tag.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().replacingOccurrences(of:"@",with:"")
+        guard name.range(of:"^[a-z0-9_]{3,32}$",options:.regularExpression) != nil else {error="Введите полный @логин";return nil}
+        do {
+            let user: Invite=try await request("lookup/\(name)",query:[URLQueryItem(name:"account",value:account.id)])
+            guard user.id != account.id else {error="Это ваш аккаунт";return nil}
+            return user
+        } catch {self.error=error.localizedDescription;return nil}
     }
     private func loadArchivedAccount(_ id: String) throws -> LocalAccountArchive? {
         let url=archiveURL(id)
@@ -474,6 +524,7 @@ enum Vault {
         guard !previewMode,!busy,!authLocked,!polling else {return}
         polling=true;defer {polling=false}
         scheduleAccountProfileSync()
+        await publishDirectoryIfNeeded()
         await publishProfileIfNeeded()
         Task {await flushOutbox()}
         guard let account=state.account,let peer=state.peer else {

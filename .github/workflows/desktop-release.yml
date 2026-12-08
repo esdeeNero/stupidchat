@@ -1,0 +1,83 @@
+name: Desktop release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        default: v0.8.0
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.12'
+      - name: Native Mac Python with Tk
+        if: runner.os == 'macOS'
+        run: |
+          brew install python-tk@3.13
+          "$(brew --prefix python@3.13)/bin/python3.13" -m venv .desktop-venv
+          echo "$PWD/.desktop-venv/bin" >> "$GITHUB_PATH"
+      - name: Install build tools
+        run: python -m pip install -r windows/requirements.txt "pyinstaller>=6.16,<7"
+      - name: Application icons
+        run: python windows/make_icon.py
+      - name: Protocol and server tests
+        run: |
+          python server/test_relay.py
+          python -m unittest discover -s windows/tests -v
+      - name: Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name stupidchat --icon windows/app.ico --add-data "windows/icon.png;." --add-data "windows/public-connection.json;." windows/main.py
+          $process = Start-Process -FilePath dist/stupidchat.exe -ArgumentList "--self-test" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Packaged Windows self-test failed" }
+          New-Item -ItemType Directory -Force release
+          Copy-Item dist/stupidchat.exe release/stupidchat-0.8.0-windows-x64.exe
+      - name: Mac application
+        if: runner.os == 'macOS'
+        run: |
+          python -m PyInstaller --noconfirm --clean --windowed --name StupidChat --icon windows/app.icns --add-data "windows/icon.png:." --osx-bundle-identifier app.tiho.privatechat --add-data "windows/public-connection.json:." windows/main.py
+          codesign --force --deep --sign - dist/StupidChat.app
+          security create-keychain -p ci-desktop-test "$RUNNER_TEMP/desktop-test.keychain-db"
+          security default-keychain -s "$RUNNER_TEMP/desktop-test.keychain-db"
+          security unlock-keychain -p ci-desktop-test "$RUNNER_TEMP/desktop-test.keychain-db"
+          dist/StupidChat.app/Contents/MacOS/StupidChat --self-test
+          mkdir -p release
+          ditto -c -k --keepParent dist/StupidChat.app release/stupidchat-0.8.0-macos-$(uname -m).zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: release/*
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release
+      - name: Publish desktop apps
+        run: |
+          test "$RELEASE_TAG" = "v0.8.0"
+          cp docs/DESKTOP-0.8.0.md release/INSTALL.md
+          (cd release && sha256sum * > SHA256SUMS.txt)
+          gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" --title "stupidchat 0.8.0 — Desktop apps, tags and recovery" --notes-file docs/DESKTOP-0.8.0.md --prerelease

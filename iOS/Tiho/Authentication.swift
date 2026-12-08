@@ -40,11 +40,12 @@ enum PasswordVault {
 }
 struct AuthenticationView: View {
     @EnvironmentObject var chat: Chat
-    @State private var signup=false
-    @State private var username=""
-    @State private var password=""
-    @State private var confirmation=""
-    @State private var validation=""
+    @SwiftUI.State private var signup=false
+    @SwiftUI.State private var username=""
+    @SwiftUI.State private var password=""
+    @SwiftUI.State private var confirmation=""
+    @SwiftUI.State private var validation=""
+    @SwiftUI.State private var legacyCount=0
     var body: some View {
         Form {
             Section {
@@ -69,10 +70,15 @@ struct AuthenticationView: View {
                 if chat.busy {ProgressView("Подключаемся…")}
 
             }
+            if legacyCount>0 {
+                Section("Найдена прежняя переписка") {
+                    Text("Сообщений на этом устройстве: "+String(legacyCount)+". При входе прежний адрес и ключ будут привязаны к вашему логину.").font(.footnote)
+                }
+            }
             Section {
                 Text("Аккаунт хранится на сервере вашего Mac. Пароль защищает зашифрованную копию ключа для входа на новом устройстве. Сброс забытого пароля пока недоступен.").font(.footnote)
                 NavigationLink("Подключение к серверу") {ConnectionView()}
             }
-        }.navigationTitle("Аккаунт stupidchat")
+        }.navigationTitle("Аккаунт stupidchat").onAppear {legacyCount=chat.legacyMessageCount;username=chat.state.username ?? ""}
     }
 }

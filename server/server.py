@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Opaque relay: bodies and upload/download pieces are ciphertext only."""
+import directory
 import profile_sync
 import auth
 import re
@@ -20,9 +21,12 @@ CREATE TABLE IF NOT EXISTS chunks(id TEXT, recipient TEXT, idx INTEGER, total IN
 CREATE TABLE IF NOT EXISTS receipts(id TEXT, recipient TEXT, created REAL, PRIMARY KEY(id,recipient));''')
     auth.schema(db)
     profile_sync.schema(db)
+    directory.schema(db)
 presence = {}  # Foreground polls only, cleared when the relay restarts.
 def used(db):return db.execute('SELECT (SELECT coalesce(sum(length(body)),0) FROM messages)+(SELECT coalesce(sum(length(body)),0) FROM chunks)+(SELECT coalesce(sum(length(body)),0) FROM account_profiles)+(SELECT coalesce(sum(length(body)),0) FROM profile_uploads)').fetchone()[0]
 def dispatch(db,action,ident,method,payload,query,token):
+    if action=='lookup' and method=='GET':
+        return directory.lookup(db,ident,query,token)
     account=db.execute('SELECT token FROM accounts WHERE id=?',(ident,)).fetchone()
     if not account:return 404,{'error':'Unknown mailbox'}
     if action in ('send','chunk') and method=='POST':
@@ -55,6 +59,7 @@ def dispatch(db,action,ident,method,payload,query,token):
             if device:push.enqueue(device[0])
         return 200,{'ok':True,'complete':True}
     if not auth.valid_token(db,ident,token):return 401,{'error':'Unauthorized'}
+    if action=='directory' and method=='POST':return directory.publish(db,ident,payload.get('key'))
     if action in ('selfprofile','selfpiece','selfchunk'):
         return profile_sync.dispatch(db,action,ident,method,payload,query)
     if action=='session' and method=='GET':return 200,{'ok':True}
@@ -96,7 +101,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed=urlsplit(self.path);path=parsed.path.strip('/').split('/');query=parse_qs(parsed.query)
             query['_device']=self.headers.get('X-Push-Device')
-            if ACCESS_KEY and path!=['health'] and not secrets.compare_digest(self.headers.get('X-Tiho-Access',''),ACCESS_KEY):return self.reply(401,{'error':'Private relay access required'})
+            if ACCESS_KEY and path not in (['health'],['auth','login']) and not secrets.compare_digest(self.headers.get('X-Tiho-Access',''),ACCESS_KEY):
+                with connect() as db:
+                    authorized=auth.token_account(db,self.headers.get('Authorization','').removeprefix('Bearer '))
+                if not authorized:return self.reply(401,{'error':'Private relay access required'})
             size=int(self.headers.get('Content-Length',0))
             if not 0<=size<=LIMIT:return self.reply(413,{'error':'Maximum payload 28 MB'})
             if path[:1]==['auth'] and size>20000:return self.reply(413,{'error':'Auth request too large'})

@@ -17,3 +17,11 @@ __pycache__/
 connection.txt
 Connection.local.plist
 TihoTests/Fixtures.local/
+
+windows/app.ico
+windows/app.icns
+windows/icon.png
+.desktop-venv/
+dist/
+build/
+*.spec
