@@ -93,7 +93,13 @@ enum Vault {
             }
             if Deployment.legacyURLs.contains(state.server) { state.server=Deployment.serverURL; try save() }
             var values=URLResourceValues(); values.isExcludedFromBackup=true; var directory=file.deletingLastPathComponent(); try directory.setResourceValues(values)
-        } catch { self.error="Не удалось открыть защищённое хранилище: \(error.localizedDescription)" }
+            if ProcessInfo.processInfo.arguments.contains("--storage-check") {
+                try save()
+                NSLog("STUPIDCHAT_STORAGE_CHECK_OK")
+            }
+        } catch {
+            NSLog("STUPIDCHAT_STORAGE_CHECK_FAILED %ld", (error as NSError).code)
+            self.error="Не удалось открыть защищённое хранилище: \(error.localizedDescription)" }
     }
     func save() throws {
         guard !previewMode else { return }
