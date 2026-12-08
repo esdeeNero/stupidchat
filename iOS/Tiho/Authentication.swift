@@ -46,6 +46,7 @@ struct AuthenticationView: View {
     @SwiftUI.State private var confirmation=""
     @SwiftUI.State private var validation=""
     @SwiftUI.State private var legacyCount=0
+    @SwiftUI.State private var restoreLegacy=true
     var body: some View {
         Form {
             Section {
@@ -60,7 +61,7 @@ struct AuthenticationView: View {
                     guard !signup || password==confirmation else {validation="Пароли не совпадают. Проверьте повтор пароля.";return}
                     validation=""
                     Task {
-                        if await chat.authenticate(username:username,password:password,signup:signup) {
+                        if await chat.authenticate(username:username,password:password,signup:signup,recoverLegacy:restoreLegacy) {
                             password="";confirmation=""
                         }
                     }
@@ -72,6 +73,7 @@ struct AuthenticationView: View {
             }
             if legacyCount>0 {
                 Section("Найдена прежняя переписка") {
+                    Toggle("Привязать прежнюю переписку при входе",isOn:$restoreLegacy)
                     Text("Сообщений на этом устройстве: "+String(legacyCount)+". При входе прежний адрес и ключ будут привязаны к вашему логину.").font(.footnote)
                 }
             }

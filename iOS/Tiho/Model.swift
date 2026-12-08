@@ -225,7 +225,7 @@ enum Vault {
         guard !busy else { return }; busy=true; defer {busy=false}
         do { if state.account == nil { state.account=try await request("register",body:Data("{}".utf8)); try save() } } catch { self.error="Сервер недоступен: \(error.localizedDescription)" }
     }
-    func authenticate(username: String,password: String,signup: Bool) async -> Bool {
+    func authenticate(username: String,password: String,signup: Bool,recoverLegacy: Bool = false) async -> Bool {
         guard !busy else {return false}
         if signup && state.account == nil {await register();if state.account == nil {return false}}
         busy=true;defer {busy=false}
@@ -241,7 +241,7 @@ enum Vault {
                 payload["mailbox"]=account.id
             }
             var reply: LoginReply=try await request(signup ? "auth/signup":"auth/login",body:JSONEncoder().encode(payload))
-            if !signup,let legacy=try legacyAccount(),let old=legacy.state.account,old.id != reply.id {
+            if recoverLegacy,!signup,let legacy=try legacyAccount(),let old=legacy.state.account,old.id != reply.id {
                 let plain=try JSONEncoder().encode(IdentityVault(identity:legacy.identity,name:legacy.state.profile.name,peer:legacy.state.peer))
                 let replacement=try await Task.detached {try PasswordVault.seal(plain,password:password)}.value
                 let recovery=["username":name,"password":password,"mailbox":old.id,"legacyToken":old.token,"vault":replacement]

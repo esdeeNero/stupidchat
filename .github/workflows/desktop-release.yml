@@ -24,7 +24,7 @@ jobs:
       - name: Native Mac Python with Tk
         if: runner.os == 'macOS'
         run: |
-          brew install python-tk@3.13
+          brew install python-tk@3.13 || { brew link --overwrite python@3.13; brew install python-tk@3.13; }
           "$(brew --prefix python@3.13)/bin/python3.13" -m venv .desktop-venv
           echo "$PWD/.desktop-venv/bin" >> "$GITHUB_PATH"
       - name: Install build tools
