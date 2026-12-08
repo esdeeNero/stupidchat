@@ -71,6 +71,27 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(failure.exception.code,401);failure.exception.close()
         self.assertTrue(self.call('session/'+a['id'],token=registered['token'])['ok'])
         self.assertTrue(self.call('session/'+a['id'],token=a['token'])['ok'])
+    def test_account_profile_is_shared_and_revision_safe(self):
+        a=self.call('register',{});b=self.call('register',{})
+        text=base64.b64encode(os.urandom(18000)).decode()
+        pieces=[text[i:i+8192] for i in range(0,len(text),8192)]
+        self.assertEqual(self.call('selfprofile/'+a['id'],token=a['token'])['revision'],0)
+        for i,body in enumerate(pieces):
+            part={'id':'profile-snapshot','base':0,'index':i,'total':len(pieces),'body':body}
+            response=self.call('selfchunk/'+a['id'],part,token=a['token'])
+        self.assertTrue(response['complete'])
+        again=self.call('selfchunk/'+a['id'],part,token=a['token'])
+        self.assertEqual(again['revision'],1)
+        for _ in range(2):
+            info=self.call('selfprofile/'+a['id'],token=a['token'])
+            restored=''.join(self.call('selfpiece/'+a['id']+'?revision=1&index='+str(i),token=a['token'])['body'] for i in range(info['parts']))
+            self.assertEqual(restored,text)
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.call('selfprofile/'+a['id'],token=b['token'])
+        self.assertEqual(failure.exception.code,401);failure.exception.close()
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.call('selfchunk/'+a['id'],{**part,'id':'stale'},token=a['token'])
+        self.assertEqual(failure.exception.code,409);failure.exception.close()
     def test_invalid_ciphertext(self):
         a=self.call('register',{})
         with self.assertRaises(urllib.error.HTTPError) as error: self.call('send/'+a['id'],{'id':'bad','body':'!!!'})

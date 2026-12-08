@@ -26,6 +26,40 @@ import CryptoKit
         XCTAssertEqual(after.key,before.key)
         XCTAssertEqual(after.id,before.id)
     }
+    func testProfileSyncAcrossTwoLogins() async throws {
+        let first=Chat(),original=Chat().state
+        defer {first.state=original;first.persist();UserDefaults.standard.set(false,forKey:"authLocked")}
+        first.state=State();first.state.server="http://127.0.0.1:18788"
+        first.state.automaticEndpoint=false;first.state.relayAccessKey="upgrade-test"
+        let name="p_"+UUID().uuidString.replacingOccurrences(of:"-",with:"").prefix(20)
+        let created=await first.authenticate(username:name,password:"correct-password-123",signup:true)
+        XCTAssertTrue(created,first.error)
+        first.state.profile=Profile(name:"Shared profile",bio:"Same account",avatar:Data(repeating:1,count:12000),banner:Data(repeating:2,count:16000))
+        first.accountProfileChanged()
+        await first.syncAccountProfile()
+        XCTAssertFalse(first.state.accountProfileDirty ?? true)
+        let second=Chat()
+        second.state=State();second.state.server=first.state.server
+        second.state.automaticEndpoint=false;second.state.relayAccessKey="upgrade-test"
+        let separate=await second.authenticate(username:"other_"+UUID().uuidString.replacingOccurrences(of:"-",with:"").prefix(20),password:"correct-password-123",signup:true)
+        XCTAssertTrue(separate,second.error)
+        let previousAddress=second.state.account?.id
+        await second.logout()
+        let logged=await second.authenticate(username:name,password:"correct-password-123",signup:false)
+        XCTAssertTrue(logged,second.error)
+        XCTAssertNotEqual(second.state.account?.id,previousAddress)
+        // Simulate the root view reacting to the restored name.
+        second.accountProfileChanged()
+        XCTAssertTrue(second.state.accountProfileDirty != true)
+        for _ in 0..<8 {await second.syncAccountProfile();if second.state.profile==first.state.profile {break}}
+        XCTAssertEqual(second.state.profile,first.state.profile)
+        second.state.profile.name="Edited on Mac"
+        second.accountProfileChanged()
+        await second.syncAccountProfile()
+        for _ in 0..<8 {await first.syncAccountProfile();if first.state.profile==second.state.profile {break}}
+        XCTAssertEqual(first.state.profile,second.state.profile)
+        XCTAssertEqual(first.state.account?.id,second.state.account?.id)
+    }
     func testPasswordVaultRejectsWrongPasswordAndTampering() throws {
         let plain=try JSONEncoder().encode(IdentityVault(identity:Data(repeating:7,count:32),name:"Test"))
         let sealed=try PasswordVault.seal(plain,password:"correct-password-123")

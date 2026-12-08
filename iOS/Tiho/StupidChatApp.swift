@@ -101,6 +101,7 @@ struct RootView: View {
         .alert("stupidchat",isPresented:Binding(get:{!chat.error.isEmpty},set:{if !$0 {chat.error=""}})) {
             Button("Понятно") { chat.error="" }
         } message: { Text(chat.error) }
+        .onChange(of:chat.state.profile) {_,_ in chat.accountProfileChanged()}
         .task(id:phase) { guard phase == .active else {chat.peerOnline=nil;return}; if PushRegistration.supported && UserDefaults.standard.bool(forKey:"pushEnabled") { UIApplication.shared.registerForRemoteNotifications() }; while !Task.isCancelled { await chat.poll(); try? await Task.sleep(for:.seconds(3)) } }
     }
 }
@@ -424,7 +425,7 @@ struct SettingsView: View {
                 Section {
                     HStack(spacing:14) {
                         Image("StupidLogo").resizable().frame(width:46,height:46).clipShape(RoundedRectangle(cornerRadius:11))
-                        VStack(alignment:.leading,spacing:4) {Text("stupidchat").font(.headline);Text("Версия 0.6.2").font(.caption).foregroundStyle(.secondary)}
+                        VStack(alignment:.leading,spacing:4) {Text("stupidchat").font(.headline);Text("Версия 0.7.0").font(.caption).foregroundStyle(.secondary)}
                     }.padding(.vertical,4)
                     Text("Переписка загружается при открытии приложения.").font(.caption).foregroundStyle(.secondary)
                 }
@@ -446,12 +447,22 @@ struct EditProfileView: View {
     var body: some View {
         Form {
             Section {ProfileHeader(profile:chat.state.profile).listRowInsets(EdgeInsets())}
+            Section {
+                if let upload=chat.state.accountProfileUpload {
+                    ProgressView("Профиль аккаунта · отправка",value:Double(upload.nextPiece)/Double(max(1,(upload.body.utf8.count+8191)/8192)))
+                } else if chat.state.accountProfileDirty == true {
+                    Label("Изменения ожидают синхронизации",systemImage:"arrow.triangle.2.circlepath")
+                } else if chat.state.accountProfileRevision != nil {
+                    Label("Профиль синхронизирован с аккаунтом",systemImage:"checkmark.icloud")
+                }
+                Text("На телефоне и Mac войдите под одним логином. Имя, аватар и баннер обновляются через сервер Mac.").font(.caption).foregroundStyle(.secondary)
+            }
             Section("О вас") {TextField("Имя",text:$chat.state.profile.name);TextField("О себе",text:$chat.state.profile.bio,axis:.vertical)}
             Section {
                 PhotosPicker("Фото или GIF на аватарку",selection:$avatar,matching:.images)
                 PhotosPicker("Изменить баннер",selection:$banner,matching:.images)
                 if let progress=chat.profileUploadProgress {ProgressView(progress == 0 ? "Ожидаем подтверждения первой части" : "Отправка профиля · " + progress.formatted(.percent),value:progress).font(.caption)}
-                Button("Отправить обновлённый профиль") {Task {await chat.publishProfileIfNeeded(force:true)}}.disabled(chat.state.peer == nil || chat.busy)
+                Button("Отправить обновлённый профиль") {chat.state.accountProfileDirty=true;chat.persist();chat.scheduleAccountProfileSync();Task {await chat.publishProfileIfNeeded(force:true)}}.disabled(chat.busy)
             }
         }.navigationTitle("Мой профиль").navigationBarTitleDisplayMode(.inline)
             .toolbar {ToolbarItem(placement:.topBarTrailing) {Button("Готово") {chat.persist();Task {await chat.publishProfileIfNeeded()};dismiss()}}}

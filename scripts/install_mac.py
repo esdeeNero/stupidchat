@@ -49,5 +49,10 @@ try:
         raise
 finally:
     shutil.rmtree(staging)
+register = pathlib.Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+if register.exists():
+    if source != destination:
+        subprocess.run([str(register), "-u", str(source)], check=True)
+    subprocess.run([str(register), "-f", str(destination)], check=True)
 subprocess.run(["open", str(destination)], check=True)
 print("Updated " + str(destination))

@@ -16,7 +16,7 @@ struct CipherPiece: Codable { let id: String; let index: Int; let total: Int; le
 struct ChunkReply: Decodable { let ok: Bool; let complete: Bool }
 struct DownloadPiece: Decodable { let body: String }
 struct Inbox: Codable { let messages: [Envelope]; var peerOnline: Bool? }
-struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>?; var username: String? }
+struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>?; var username: String?; var accountProfileHash: String?; var accountProfileRevision: Int?; var accountProfileDirty: Bool?; var accountProfileImported: Bool?; var accountProfileUpload: AccountProfileUpload? }
 
 enum Vault {
     static func key(_ name: String, create: () -> Data) throws -> Data {
@@ -46,6 +46,10 @@ enum Vault {
     private var lastEndpointAttempt=Date.distantPast
     private var lastForcedEndpointAttempt=Date.distantPast
     private var lastDiscoveredURL: String?
+    var accountProfileTask: Task<Void,Never>?
+    var accountProfileDownloadID: String?
+    var accountProfilePieces: [Int:String] = [:]
+    private var polling=false
     private var outboxTask: Task<Void,Never>?
     private var nextSendAttempt=Date.distantPast
     private var retryCount=0
@@ -222,9 +226,10 @@ enum Vault {
         guard !busy else {return false}
         if signup && state.account == nil {await register();if state.account == nil {return false}}
         busy=true;defer {busy=false}
+        await finishBackgroundWork()
         do {
             let name=username.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
-            if let current=state.username,current != name {throw NSError(domain:"auth",code:1,userInfo:[NSLocalizedDescriptionKey:"В этом хранилище уже есть другой аккаунт. Войдите под его логином."])}
+            if let current=state.username,current != name,!authLocked {throw NSError(domain:"auth",code:1,userInfo:[NSLocalizedDescriptionKey:"Сначала выйдите из текущего аккаунта."])}
             var payload=["username":name,"password":password]
             if signup {
                 guard let identity,let account=state.account else {throw URLError(.userAuthenticationRequired)}
@@ -236,29 +241,73 @@ enum Vault {
             let plain=try await Task.detached {try PasswordVault.open(reply.vault,password:password)}.value
             let vault=try JSONDecoder().decode(IdentityVault.self,from:plain)
             let restored=try Curve25519.KeyAgreement.PrivateKey(rawRepresentation:vault.identity)
-            if let current=state.account,current.id != reply.id {throw NSError(domain:"auth",code:2,userInfo:[NSLocalizedDescriptionKey:"В этом устройстве хранится другой адрес. Войдите в связанный с ним аккаунт."])}
+            let previousState=state
+            let previousIdentity=identity
+            let switched=state.account?.id != reply.id
+            if switched,let identity,state.account != nil {
+                try archiveLocalAccount(identity:identity.rawRepresentation)
+            }
+            var restoredState=state
+            if switched {
+                restoredState=try loadArchivedAccount(reply.id)?.state ?? State()
+                restoredState.server=state.server;restoredState.relayAccessKey=state.relayAccessKey
+                restoredState.automaticEndpoint=state.automaticEndpoint
+                restoredState.lastEndpointIssuedAt=state.lastEndpointIssuedAt
+                restoredState.accountProfileImported=true
+            }
             let query:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"app.tiho.keys",kSecAttrAccount as String:"identity"]
             let result=SecItemUpdate(query as CFDictionary,[kSecValueData as String:vault.identity] as CFDictionary)
             guard result==errSecSuccess else {throw NSError(domain:"Keychain",code:Int(result))}
-            let old=state
+            state=restoredState
             state.account=Account(id:reply.id,token:reply.token);state.username=reply.username
-            if old.account == nil {state.profile.name=vault.name;state.peer=vault.peer}
+            if switched && state.accountProfileHash==nil {
+                state.profile.name=vault.name;state.peer=vault.peer
+                state.accountProfileHash=try profileHash()
+            }
+            if signup {state.accountProfileDirty=true;state.accountProfileImported=false}
             do {try save()} catch {
-                state=old
-                if let previous=identity?.rawRepresentation {_ = SecItemUpdate(query as CFDictionary,[kSecValueData as String:previous] as CFDictionary)}
+                state=previousState
+                if let previous=previousIdentity?.rawRepresentation {_ = SecItemUpdate(query as CFDictionary,[kSecValueData as String:previous] as CFDictionary)}
                 throw error
             }
-            identity=restored;authLocked=false;UserDefaults.standard.set(false,forKey:"authLocked")
+            identity=restored;accountProfilePieces=[:];accountProfileDownloadID=nil;authLocked=false;UserDefaults.standard.set(false,forKey:"authLocked")
             return true
         } catch {self.error="Не удалось войти. "+error.localizedDescription;return false}
     }
     func logout() async {
         guard !busy else {return}
         busy=true;defer {busy=false}
+        await finishBackgroundWork()
         do {
             let _: OK=try await request("auth/logout",body:Data("{}".utf8))
             authLocked=true;UserDefaults.standard.set(true,forKey:"authLocked")
         } catch {self.error="Не удалось завершить сеанс. "+error.localizedDescription}
+    }
+    private func finishBackgroundWork() async {
+        while polling {try? await Task.sleep(for:.milliseconds(100))}
+        await outboxTask?.value
+        await accountProfileTask?.value
+    }
+    private func archiveURL(_ id: String) -> URL {
+        let name=SHA256.hash(data:Data(id.utf8)).map {String(format:"%02x",$0)}.joined()
+        return file.deletingLastPathComponent().appendingPathComponent("account-"+name+".sealed")
+    }
+    private func archiveLocalAccount(identity: Data) throws {
+        guard let key=storageKey,let account=state.account else {throw URLError(.userAuthenticationRequired)}
+        let plain=try JSONEncoder().encode(LocalAccountArchive(state:state,identity:identity))
+        let cipher=try AES.GCM.seal(plain,using:key).combined!
+        try cipher.write(to:archiveURL(account.id),options:[.atomic,.completeFileProtection])
+    }
+    private func loadArchivedAccount(_ id: String) throws -> LocalAccountArchive? {
+        let url=archiveURL(id)
+        guard FileManager.default.fileExists(atPath:url.path) else {return nil}
+        guard let key=storageKey else {throw URLError(.userAuthenticationRequired)}
+        let plain=try AES.GCM.open(AES.GCM.SealedBox(combined:Data(contentsOf:url)),using:key)
+        return try JSONDecoder().decode(LocalAccountArchive.self,from:plain)
+    }
+    func accountProfileKey() throws -> SymmetricKey {
+        guard let identity,let account=state.account else {throw URLError(.userAuthenticationRequired)}
+        return HKDF<SHA256>.deriveKey(inputKeyMaterial:SymmetricKey(data:identity.rawRepresentation),salt:Data("stupidchat-self-profile-v1".utf8),info:Data(account.id.utf8),outputByteCount:32)
     }
     var relayAccessKey: String {
         let custom=state.relayAccessKey?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
@@ -422,7 +471,9 @@ enum Vault {
         return UIGraphicsImageRenderer(size:size,format:format).image {_ in image.draw(in:CGRect(origin:.zero,size:size))}.jpegData(compressionQuality:0.72) ?? data
     }
     func poll() async {
-        guard !previewMode,!busy,!authLocked else {return}
+        guard !previewMode,!busy,!authLocked,!polling else {return}
+        polling=true;defer {polling=false}
+        scheduleAccountProfileSync()
         await publishProfileIfNeeded()
         Task {await flushOutbox()}
         guard let account=state.account,let peer=state.peer else {

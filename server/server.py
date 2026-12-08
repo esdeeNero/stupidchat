@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Opaque relay: bodies and upload/download pieces are ciphertext only."""
+import profile_sync
 import auth
 import re
 import push
@@ -18,8 +19,9 @@ CREATE TABLE IF NOT EXISTS devices(recipient TEXT PRIMARY KEY, token TEXT);
 CREATE TABLE IF NOT EXISTS chunks(id TEXT, recipient TEXT, idx INTEGER, total INTEGER, body TEXT, created REAL, PRIMARY KEY(id,recipient,idx));
 CREATE TABLE IF NOT EXISTS receipts(id TEXT, recipient TEXT, created REAL, PRIMARY KEY(id,recipient));''')
     auth.schema(db)
+    profile_sync.schema(db)
 presence = {}  # Foreground polls only, cleared when the relay restarts.
-def used(db):return db.execute('SELECT (SELECT coalesce(sum(length(body)),0) FROM messages)+(SELECT coalesce(sum(length(body)),0) FROM chunks)').fetchone()[0]
+def used(db):return db.execute('SELECT (SELECT coalesce(sum(length(body)),0) FROM messages)+(SELECT coalesce(sum(length(body)),0) FROM chunks)+(SELECT coalesce(sum(length(body)),0) FROM account_profiles)+(SELECT coalesce(sum(length(body)),0) FROM profile_uploads)').fetchone()[0]
 def dispatch(db,action,ident,method,payload,query,token):
     account=db.execute('SELECT token FROM accounts WHERE id=?',(ident,)).fetchone()
     if not account:return 404,{'error':'Unknown mailbox'}
@@ -53,6 +55,8 @@ def dispatch(db,action,ident,method,payload,query,token):
             if device:push.enqueue(device[0])
         return 200,{'ok':True,'complete':True}
     if not auth.valid_token(db,ident,token):return 401,{'error':'Unauthorized'}
+    if action in ('selfprofile','selfpiece','selfchunk'):
+        return profile_sync.dispatch(db,action,ident,method,payload,query)
     if action=='session' and method=='GET':return 200,{'ok':True}
     download_size=8192 if query.get('small')==['1'] else PIECE
     if action=='inbox' and method=='GET':
