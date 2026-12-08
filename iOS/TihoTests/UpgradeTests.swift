@@ -122,7 +122,7 @@ import CryptoKit
         chat.state=State();chat.state.server="http://127.0.0.1:18788"
         chat.state.automaticEndpoint=false;chat.state.relayAccessKey="upgrade-test"
         await chat.register()
-        chat.state.messages=[Message(kind:"profile")]
+        chat.state.messages=[Message(kind:"profile"),Message(text:"Only received",mine:false),Message(text:"Never sent",delivery:"pending")]
         // Every archive left by these tests is already bound to a login.
         XCTAssertNil(try chat.legacyAccount())
         let before=chat.state.account?.id

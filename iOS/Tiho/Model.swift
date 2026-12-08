@@ -235,7 +235,7 @@ enum Vault {
         do {
             let recoveryCandidate=recoverLegacy && !signup ? try legacyAccount():nil
             if recoverLegacy && !signup && recoveryCandidate==nil {
-                throw NSError(domain:"recovery",code:1,userInfo:[NSLocalizedDescriptionKey:"На этом устройстве нет прежней переписки для восстановления. Войдите без восстановления."])
+                throw NSError(domain:"recovery",code:1,userInfo:[NSLocalizedDescriptionKey:"На этом устройстве нет прежней переписки с отправленными сообщениями для восстановления. Войдите без восстановления."])
             }
             let name=username.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
             if let current=state.username,current != name,!authLocked {throw NSError(domain:"auth",code:1,userInfo:[NSLocalizedDescriptionKey:"Сначала выйдите из текущего аккаунта."])}
@@ -330,7 +330,7 @@ enum Vault {
     }
     func legacyAccount() throws -> LocalAccountArchive? {
         var candidates=[LocalAccountArchive]()
-        if state.username==nil,let identity,state.account != nil,state.messages.contains(where:{$0.visible}) {
+        if state.username==nil,let identity,state.account != nil,state.messages.contains(where:{$0.visible && $0.mine && $0.delivery != "pending"}) {
             candidates.append(LocalAccountArchive(state:state,identity:identity.rawRepresentation))
         }
         guard let key=storageKey else {return candidates.first}
@@ -338,7 +338,7 @@ enum Vault {
             where url.lastPathComponent.hasPrefix("account-") && url.pathExtension=="sealed" {
             let plain=try AES.GCM.open(AES.GCM.SealedBox(combined:Data(contentsOf:url)),using:key)
             let archive=try JSONDecoder().decode(LocalAccountArchive.self,from:plain)
-            if archive.state.username==nil,archive.state.messages.contains(where:{$0.visible}) {candidates.append(archive)}
+            if archive.state.username==nil,archive.state.messages.contains(where:{$0.visible && $0.mine && $0.delivery != "pending"}) {candidates.append(archive)}
         }
         return candidates.max {a,b in a.state.messages.filter(\.visible).count < b.state.messages.filter(\.visible).count}
     }

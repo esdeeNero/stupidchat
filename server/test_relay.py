@@ -131,6 +131,10 @@ class RelayTests(unittest.TestCase):
         recovered=self.call('auth/recover',payload)
         self.assertEqual(recovered['id'],old['id'])
         self.assertEqual(recovered['vault'],replacement)
+        # Logging in on a new device only yields a session, never the original device proof.
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.call('auth/recover',{**payload,'legacyToken':recovered['token']})
+        self.assertEqual(failure.exception.code,401);failure.exception.close()
         found=self.call('lookup/recover_user?account='+old['id'],token=recovered['token'])
         self.assertEqual(found['id'],old['id']);self.assertEqual(found['key'],key)
         inbox=self.call('inbox/'+old['id'],token=recovered['token'])
