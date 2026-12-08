@@ -1,0 +1,11 @@
+import {build} from 'esbuild';
+import {cp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
+await rm('dist',{recursive:true,force:true});
+await mkdir('dist',{recursive:true});
+await cp('public','dist',{recursive:true});
+await build({entryPoints:['src/app.js'],bundle:true,format:'esm',target:['safari17','chrome120'],minify:true,outfile:'dist/app.js',legalComments:'eof'});
+await cp('../windows/public-connection.json','dist/connection.json');
+const licenses=await Promise.all(['@noble/ciphers','@noble/curves','@noble/hashes'].map(async name=>`${name}\n${await readFile(`node_modules/${name}/LICENSE`,'utf8')}`));
+await writeFile('dist/LICENSES.txt',licenses.join('\n\n'));
+await writeFile('dist/.nojekyll','');
+console.log('PWA built in web/dist');

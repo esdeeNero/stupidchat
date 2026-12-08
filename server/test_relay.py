@@ -65,7 +65,9 @@ class RelayTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as error: self.call('session/'+a['id'],token='wrong')
         self.assertEqual(error.exception.code,401); error.exception.close()
     def test_resumable_pieces_and_ack_receipt(self):
-        a=self.call('register',{});text=base64.b64encode(os.urandom(50000)).decode();pieces=[text[i:i+32768] for i in range(0,len(text),32768)]
+        a=self.call('register',{})
+        self.assertFalse(self.call('chunk/'+a['id'],{'id':'large-count-boundary','index':0,'total':3000,'body':'YWJj'},token=a['token'])['complete'])
+        text=base64.b64encode(os.urandom(50000)).decode();pieces=[text[i:i+32768] for i in range(0,len(text),32768)]
         for index in reversed(range(len(pieces))):
             part={'id':'pieces','index':index,'total':len(pieces),'body':pieces[index]}
             self.call('chunk/'+a['id'],part);self.call('chunk/'+a['id'],part)

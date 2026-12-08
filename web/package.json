@@ -1,0 +1,18 @@
+{
+  "name": "stupidchat-pwa",
+  "version": "0.9.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.1.1",
+    "@noble/curves": "2.0.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.0",
+    "playwright-core": "1.65.2"
+  }
+}

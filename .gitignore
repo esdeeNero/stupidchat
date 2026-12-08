@@ -25,3 +25,5 @@ windows/icon.png
 dist/
 build/
 *.spec
+node_modules/
+web/test-results/

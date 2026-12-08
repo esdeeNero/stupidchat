@@ -42,7 +42,7 @@ def dispatch(db,action,ident,method,payload,query,token):
         if db.execute('SELECT count(*) FROM messages WHERE recipient=?',(ident,)).fetchone()[0]>=100:return 429,{'error':'Mailbox full'}
         if action=='chunk':
             index,total=payload['index'],payload['total']
-            if type(index)!=int or type(total)!=int or not 1<=total<=2048 or not 0<=index<total or not 0<len(body)<=PIECE:return 400,{'error':'Invalid piece'}
+            if type(index)!=int or type(total)!=int or not 1<=total<=3584 or not 0<=index<total or not 0<len(body)<=PIECE:return 400,{'error':'Invalid piece'}
             existing=db.execute('SELECT total,body FROM chunks WHERE id=? AND recipient=? AND idx=?',(mid,ident,index)).fetchone()
             first=db.execute('SELECT total FROM chunks WHERE id=? AND recipient=? LIMIT 1',(mid,ident)).fetchone()
             if (existing and existing!=(total,body)) or (first and first[0]!=total):return 409,{'error':'Piece conflict'}
