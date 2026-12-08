@@ -20,7 +20,7 @@ if info.get("CFBundleIdentifier") != "app.tiho.privatechat":
     parser.error("Expected the stupidchat Mac application")
 subprocess.run(["codesign", "--verify", "--deep", "--strict", str(source)], check=True)
 entitlements = subprocess.check_output(["codesign", "-d", "--entitlements", ":-", str(source)], stderr=subprocess.DEVNULL)
-if not plistlib.loads(entitlements).get("keychain-access-groups"):
+if not plistlib.loads(entitlements or b"<plist><dict/></plist>").get("keychain-access-groups") and info.get("StupidChatStorage") != "native-login-keychain":
     parser.error("The Mac build needs signed Keychain entitlements")
 directory = pathlib.Path.home() / "Applications"
 directory.mkdir(exist_ok=True)

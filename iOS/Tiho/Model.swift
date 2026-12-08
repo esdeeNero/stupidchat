@@ -240,6 +240,8 @@ enum Vault {
                 payload["vault"]=try await Task.detached {try PasswordVault.seal(plain,password:password)}.value
                 payload["mailbox"]=account.id
             }
+            let wasLegacy=state.username==nil && state.messages.contains(where:{$0.visible})
+            var recoveredLegacy=false
             var reply: LoginReply=try await request(signup ? "auth/signup":"auth/login",body:JSONEncoder().encode(payload))
             if recoverLegacy,!signup,let legacy=try legacyAccount(),let old=legacy.state.account,old.id != reply.id {
                 let plain=try JSONEncoder().encode(IdentityVault(identity:legacy.identity,name:legacy.state.profile.name,peer:legacy.state.peer))
@@ -248,6 +250,7 @@ enum Vault {
                 reply=try await request("auth/recover",body:JSONEncoder().encode(recovery))
                 // Keep the recovered local state available to the normal account switch below.
                 try saveAccountArchive(legacy)
+                recoveredLegacy=true
             }
             let plain=try await Task.detached {try PasswordVault.open(reply.vault,password:password)}.value
             let vault=try JSONDecoder().decode(IdentityVault.self,from:plain)
@@ -278,7 +281,9 @@ enum Vault {
             if signup || (switched && !state.messages.isEmpty) {state.accountProfileDirty=true;state.accountProfileImported=false}
             do {
                 try save()
-                try saveAccountArchive(LocalAccountArchive(state:state,identity:restored.rawRepresentation))
+                if recoveredLegacy || (wasLegacy && previousState.account?.id==reply.id) {
+                    try saveAccountArchive(LocalAccountArchive(state:state,identity:restored.rawRepresentation))
+                }
             } catch {
                 state=previousState
                 if let previous=previousIdentity?.rawRepresentation {_ = SecItemUpdate(query as CFDictionary,[kSecValueData as String:previous] as CFDictionary)}

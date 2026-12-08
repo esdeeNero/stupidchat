@@ -1,3 +1,4 @@
+import json
 import os
 import pathlib
 import subprocess
@@ -37,6 +38,18 @@ class ProtocolTests(unittest.TestCase):
         client.state["accessKey"]="desktop-test"
         client.save=lambda:None
         return client
+
+    def test_crypto_matches_swift_cryptokit_vectors(self):
+        vector=json.loads(pathlib.Path(__file__).with_name("swift-vectors.json").read_text())
+        a=self.client()
+        a.state["identity"]=vector["privateA"]
+        a.state["account"]={"id":"alice","token":"test"}
+        a.state["peer"]={"id":"bob","key":vector["publicB"],"name":"Bob"}
+        self.assertEqual(a.shared_key(),un64(vector["sharedKey"]))
+        cipher=un64(vector["message"])
+        plain=ChaCha20Poly1305(a.shared_key()).decrypt(cipher[:12],cipher[12:],vector["messageID"].encode())
+        self.assertEqual(json.loads(plain)["text"],"Сообщение из Swift")
+        self.assertEqual(vault_open(vector["vault"],"correct-password-123")["name"],"Swift profile")
 
     def test_password_vault_rejects_bad_password(self):
         key=os.urandom(32)

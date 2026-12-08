@@ -48,6 +48,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           python -m PyInstaller --noconfirm --clean --windowed --name StupidChat --icon windows/app.icns --add-data "windows/icon.png:." --osx-bundle-identifier app.tiho.privatechat --add-data "windows/public-connection.json:." windows/main.py
+          python windows/finalize_mac.py dist/StupidChat.app
           codesign --force --deep --sign - dist/StupidChat.app
           security create-keychain -p ci-desktop-test "$RUNNER_TEMP/desktop-test.keychain-db"
           security default-keychain -s "$RUNNER_TEMP/desktop-test.keychain-db"

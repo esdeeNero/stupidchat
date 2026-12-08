@@ -101,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed=urlsplit(self.path);path=parsed.path.strip('/').split('/');query=parse_qs(parsed.query)
             query['_device']=self.headers.get('X-Push-Device')
-            if ACCESS_KEY and path not in (['health'],['auth','login']) and not secrets.compare_digest(self.headers.get('X-Tiho-Access',''),ACCESS_KEY):
+            if ACCESS_KEY and path not in (['health'],['auth','login'],['auth','recover']) and not secrets.compare_digest(self.headers.get('X-Tiho-Access',''),ACCESS_KEY):
                 with connect() as db:
                     authorized=auth.token_account(db,self.headers.get('Authorization','').removeprefix('Bearer '))
                 if not authorized:return self.reply(401,{'error':'Private relay access required'})

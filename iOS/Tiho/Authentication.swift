@@ -40,6 +40,7 @@ enum PasswordVault {
 }
 struct AuthenticationView: View {
     @EnvironmentObject var chat: Chat
+    @Environment(\.dismiss) private var dismiss
     @SwiftUI.State private var signup=false
     @SwiftUI.State private var username=""
     @SwiftUI.State private var password=""
@@ -62,7 +63,7 @@ struct AuthenticationView: View {
                     validation=""
                     Task {
                         if await chat.authenticate(username:username,password:password,signup:signup,recoverLegacy:restoreLegacy) {
-                            password="";confirmation=""
+                            password="";confirmation="";dismiss()
                         }
                     }
                 }.disabled(chat.busy).buttonStyle(.borderedProminent)
