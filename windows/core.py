@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
 EPOCH = 978307200
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 
 
 def b64(data):
@@ -87,7 +87,7 @@ class Client:
         self.online=None
         self.downloads={}
         self.discovery_attempt=0
-        self.discovery_time=0
+        self.discovery_time=self.state.get("endpointIssued",0)
         if load and self.path.exists():
             self.state=json.loads(dpapi(self.path.read_bytes(),True))
         self.config={}
@@ -108,10 +108,11 @@ class Client:
             if os.path.exists(temp):os.unlink(temp)
 
     def discover(self, force=False):
-        if not self.config or (not force and time.time()-self.discovery_attempt<60):return
+        if self.state.get("manualServer") or not self.config or (not force and time.time()-self.discovery_attempt<60):return
         self.discovery_attempt=time.time()
         for url in self.config.get("discovery",[]):
             try:
+                url+=("&" if "?" in url else "?")+"v="+str(int(time.time()/15))
                 request=urllib.request.Request(url,headers={"Accept":"application/vnd.github.raw+json","User-Agent":"stupidchat"})
                 with urllib.request.urlopen(request,timeout=8) as response:envelope=json.load(response)
                 payload=un64(envelope["payload"])
@@ -120,10 +121,11 @@ class Client:
                 parsed=urllib.parse.urlsplit(info["url"])
                 if parsed.scheme!="https" or not parsed.hostname or parsed.path not in ("","/") or parsed.username or parsed.query or parsed.fragment:continue
                 if not max(time.time()-86400,self.discovery_time)<=info["issuedAt"]<=time.time()+300:continue
-                previous=self.state["server"]
-                if self.state["server"] in ("",self.config.get("server"),self.state.get("discovered")):
+                with urllib.request.urlopen(info["url"]+"/health",timeout=8) as health:
+                    if health.status!=200 or not json.load(health).get("ok"):continue
+                if not self.state.get("manualServer"):
                     self.state["server"]=info["url"];self.state["discovered"]=info["url"]
-                    self.discovery_time=info["issuedAt"]
+                    self.discovery_time=info["issuedAt"];self.state["endpointIssued"]=info["issuedAt"]
                 return
             except Exception:
                 continue
@@ -142,9 +144,13 @@ class Client:
         try:
             with urllib.request.urlopen(req,timeout=75) as response:return json.load(response)
         except urllib.error.HTTPError as error:
+            if retry and error.code in (502,503,504):
+                error.close()
+                self.discover(True)
+                return self.request(path,body,query,False)
             if error.code==401 and not path.startswith("auth/"):self.locked=True
             try:message=json.load(error).get("error","HTTP "+str(error.code))
-            except Exception:message="HTTP "+str(error.code)
+            except Exception:message=("Сервер временно недоступен. Повторите вход через несколько секунд." if error.code in (502,503,504) else "HTTP "+str(error.code))
             raise RuntimeError(message) from error
         except (urllib.error.URLError,TimeoutError):
             if retry:

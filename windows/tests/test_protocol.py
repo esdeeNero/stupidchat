@@ -56,6 +56,16 @@ class ProtocolTests(unittest.TestCase):
         b.state['messages'][0]['deleted']=True;b.sync_history()
         for _ in range(8):a.sync_history()
         self.assertTrue(a.state['messages'][0]['deleted'])
+    def test_502_refreshes_endpoint_and_retries(self):
+        import urllib.error,io
+        c=self.client();c.state['server']='https://old.invalid'
+        def discover(force=False):
+            self.assertTrue(force);c.state['server']='https://new.invalid'
+        c.discover=discover
+        good=io.BytesIO(b'{"ok":true}')
+        with patch('urllib.request.urlopen',side_effect=[urllib.error.HTTPError('https://old.invalid',502,'Bad Gateway',{},io.BytesIO(b'gateway')),good]) as request:
+            self.assertTrue(c.request('health')['ok'])
+            self.assertTrue(request.call_args[0][0].full_url.startswith('https://new.invalid'))
     def test_crypto_matches_swift_cryptokit_vectors(self):
         vector=json.loads(pathlib.Path(__file__).with_name("swift-vectors.json").read_text())
         a=self.client()

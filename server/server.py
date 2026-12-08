@@ -12,6 +12,7 @@ from urllib.parse import urlsplit, parse_qs
 DB=os.environ.get('TIHO_DB',os.path.join(os.path.dirname(__file__),'relay.sqlite3'))
 LIMIT=28*1024*1024;QUOTA=256*1024*1024;PIECE=32768
 ACCESS_KEY=os.environ.get('TIHO_ACCESS_KEY','');lock=threading.Lock()
+WEB_ORIGINS=set(os.environ.get('TIHO_WEB_ORIGINS','https://esdeenero.github.io').split(','))
 def connect():
     db=sqlite3.connect(DB);db.execute('PRAGMA secure_delete=ON');return db
 with connect() as db:
@@ -98,12 +99,26 @@ def dispatch(db,action,ident,method,payload,query,token):
     return 404,{'error':'Not found'}
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
+    def end_headers(self):
+        origin=self.headers.get('Origin')
+        self.send_header('Vary','Origin')
+        if origin in WEB_ORIGINS:
+            self.send_header('Access-Control-Allow-Origin',origin)
+            self.send_header('Access-Control-Allow-Methods','GET, POST, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type, X-Tiho-Access, X-Push-Device')
+            self.send_header('Access-Control-Max-Age','600')
+        super().end_headers()
+    def do_OPTIONS(self):
+        if self.headers.get('Origin') not in WEB_ORIGINS:return self.reply(403,{'error':'Origin not allowed'})
+        self.send_response(204);self.send_header('Content-Length','0');self.end_headers()
     def reply(self,code,obj):
         data=json.dumps(obj).encode();self.send_response(code);self.send_header('Cache-Control','no-store');self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
     def do_GET(self):self.handle_request('GET')
     def do_POST(self):self.handle_request('POST')
     def handle_request(self,method):
         try:
+            if self.headers.get('Origin') and self.headers['Origin'] not in WEB_ORIGINS:
+                return self.reply(403,{'error':'Origin not allowed'})
             parsed=urlsplit(self.path);path=parsed.path.strip('/').split('/');query=parse_qs(parsed.query)
             query['_device']=self.headers.get('X-Push-Device')
             public_enroll=path==['register'] and method=='POST' and query.get('public')==['1']

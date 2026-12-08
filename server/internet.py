@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the private relay + a temporary HTTPS tunnel. Keep this process running."""
-import argparse,json,os,pathlib,plistlib,re,secrets,shutil,signal,subprocess,sys,time
+import argparse,json,os,pathlib,plistlib,re,secrets,shutil,signal,subprocess,sys,time,threading
+from tunnel_health import endpoint_from_line,watch
 from publish_endpoint import configure
 parser=argparse.ArgumentParser()
 parser.add_argument('--runtime',type=pathlib.Path,required=True,help='Local private runtime directory')
@@ -38,13 +39,17 @@ try:
         while True:
             tunnel=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
             children.append(tunnel)
+            current_url=None
+            monitor_stop=threading.Event()
+            threading.Thread(target=watch,args=(tunnel,lambda:current_url,monitor_stop),daemon=True).start()
             for line in tunnel.stdout:
                 output.write(line); output.flush()
-                match=re.search(r'https://[a-z0-9-]+\.app\.lhr\.life',line)
-                if not match: continue
-                url=match.group(0)
+                url=endpoint_from_line(line)
+                if not url: continue
+                current_url=url
                 configfile=runtime/'connection.json'
                 old=json.loads(configfile.read_text()) if configfile.exists() else {}
+                if old.get('url')==url:continue
                 legacy=list(dict.fromkeys(old.get('legacy',[])+([old['url']] if old.get('url') else [])))
                 configfile.write_text(json.dumps({'url':url,'legacy':legacy},indent=2))
                 (server/'connection.txt').write_text(url+'\n')
@@ -54,6 +59,7 @@ try:
                 print('Tiho HTTPS: '+url,flush=True)
                 print('Keep this process and Mac online. The temporary URL can rotate; see connection.json for the current URL.',flush=True)
             tunnel.wait()
+            monitor_stop.set()
             children.remove(tunnel)
             print('Tunnel disconnected; reconnecting in 3 seconds',flush=True)
             time.sleep(3)

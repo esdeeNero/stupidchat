@@ -35,6 +35,18 @@ class RelayTests(unittest.TestCase):
         req=urllib.request.Request('http://127.0.0.1:18787/register?public=1',data=b'{}')
         with urllib.request.urlopen(req) as response:account=json.load(response)
         self.assertTrue(self.call('session/'+account['id'],token=account['token'])['ok'])
+    def test_web_cors_and_tunnel_rotation(self):
+        from tunnel_health import endpoint_from_line
+        self.assertEqual(endpoint_from_line('The free tier: new-server.app.lhr.life is slowed'),'https://new-server.app.lhr.life')
+        self.assertEqual(endpoint_from_line('https://initial.app.lhr.life'),'https://initial.app.lhr.life')
+        self.assertIsNone(endpoint_from_line('https://attacker.example'))
+        req=urllib.request.Request('http://127.0.0.1:18787/auth/login',method='OPTIONS',headers={'Origin':'https://esdeenero.github.io','Access-Control-Request-Headers':'authorization,content-type'})
+        with urllib.request.urlopen(req) as response:
+            self.assertEqual(response.status,204)
+            self.assertEqual(response.headers['Access-Control-Allow-Origin'],'https://esdeenero.github.io')
+        req=urllib.request.Request('http://127.0.0.1:18787/health',headers={'Origin':'https://attacker.example'})
+        with self.assertRaises(urllib.error.HTTPError) as failure:urllib.request.urlopen(req)
+        self.assertEqual(failure.exception.code,403);failure.exception.close()
     def test_delivery_auth_ack_and_idempotency(self):
         a=self.call('register',{}); b=self.call('register',{})
         envelope={'id':'unique','body':base64.b64encode(os.urandom(64)).decode()}

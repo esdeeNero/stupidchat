@@ -119,6 +119,7 @@ class App:
         def save():
             if self.active:return
             self.client.state["server"]=server.get().strip()
+            self.client.state["manualServer"]=True
             self.client.save();dialog.destroy()
         ttk.Button(dialog,text="Сохранить",command=save).pack(pady=12)
 
