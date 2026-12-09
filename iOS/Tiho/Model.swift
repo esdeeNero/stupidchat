@@ -2,21 +2,25 @@ import SwiftUI
 import CryptoKit
 import Security
 import AVFoundation
+import Speech
+import Network
 import UIKit
 
+struct ChatStyle: Codable {var wallpaper:Data?;var background="#101b2c";var bubble="#4f99e8";var font:Double=17;var radius:Double=17}
+struct PremiumInfo: Codable {var premium:Bool;var owner:Bool?;var badge:String?}
 struct Profile: Codable, Equatable { var name = "Я"; var bio = "На связи, в своём ритме"; var avatar: Data?; var banner: Data? }
 struct Invite: Codable { let id: String; let key: Data; let name: String; var server: String? = nil }
 struct Message: Codable, Identifiable { var id = UUID().uuidString; var text = ""; var kind = "text"; var data: Data?; var date = Date(); var mine = true; var profile: Profile?; var delivery: String?; var target: String?; var edited: Date?; var deleted: Bool?; var replyTo: String?; var chatID: String?
     var visible: Bool { kind != "profile" && deleted != true }
 }
 struct Account: Codable { let id: String; let token: String }
-struct Envelope: Codable { let id: String; let body: String; var parts: Int? }
+struct Envelope: Codable { let id: String; let body: String; var parts: Int?; var sender: Invite?; var outgoingTo: Invite?; var outgoing: Bool? }
 struct PendingEnvelope: Codable, Identifiable { var id: String {envelope.id}; let recipient: String; let envelope: Envelope; var nextPiece: Int = 0; var silent: Bool?; var pieceSize: Int? }
 struct CipherPiece: Codable { let id: String; let index: Int; let total: Int; let body: String }
 struct ChunkReply: Decodable { let ok: Bool; let complete: Bool }
 struct DownloadPiece: Decodable { let body: String }
 struct Inbox: Codable { let messages: [Envelope]; var peerOnline: Bool? }
-struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>?; var username: String?; var accountProfileHash: String?; var accountProfileRevision: Int?; var accountProfileDirty: Bool?; var accountProfileImported: Bool?; var accountProfileUpload: AccountProfileUpload?; var historyRevision: Int?; var historyHash: String?; var historyUpload: AccountProfileUpload?; var contacts: [Invite]?; var remoteProfiles: [String:Profile]?; var remoteProfileDates: [String:Date]?; var lastReadByPeer: [String:Date]?; var archivedPeers: Set<String>? }
+struct State: Codable { var account: Account?; var peer: Invite?; var messages: [Message] = []; var profile = Profile(); var remoteProfile = Profile(name: "Собеседник"); var server = Deployment.serverURL; var relayAccessKey: String?; var archived: Bool?; var lastReadAt: Date?; var automaticEndpoint: Bool?; var lastEndpointIssuedAt: TimeInterval?; var outbox: [PendingEnvelope]?; var lastProfileHash: String?; var remoteProfileDate: Date?; var pendingChanges: [String:Message]?; var profilePublishedAt: Date?; var profileTransferVersion: Int?; var starred: Set<String>?; var username: String?; var accountProfileHash: String?; var accountProfileRevision: Int?; var accountProfileDirty: Bool?; var accountProfileImported: Bool?; var accountProfileUpload: AccountProfileUpload?; var historyRevision: Int?; var historyHash: String?; var historyUpload: AccountProfileUpload?; var chatStyles: [String:ChatStyle]?; var contacts: [Invite]?; var remoteProfiles: [String:Profile]?; var remoteProfileDates: [String:Date]?; var lastReadByPeer: [String:Date]?; var archivedPeers: Set<String>? }
 
 enum Vault {
     static func key(_ name: String, create: () -> Data) throws -> Data {
@@ -36,10 +40,18 @@ enum Vault {
     @Published var error = ""
     @Published var authLocked=UserDefaults.standard.bool(forKey:"authLocked")
     @Published var busy = false
+    @Published var premium: PremiumInfo?
+    @Published var voiceDraft: Data?
+    @Published var voiceTranscript=""
+    var voiceDraftPeer: String?
+    private var speechTask: SFSpeechRecognitionTask?
+    private var transcriptionID=UUID()
     @Published var recording = false
     @Published var attachmentProgress: Double?
     @Published var peerOnline: Bool?
     @Published var connection = "Подключение…"
+    private var pathMonitor:NWPathMonitor?
+    private var sawNetworkPath=false
     private var previewMode=false
     private var resolvingEndpoint=false
     private var endpointResolution: Task<Bool,Error>?
@@ -48,6 +60,7 @@ enum Vault {
     private var lastDiscoveredURL: String?
     var accountProfileTask: Task<Void,Never>?
     var historyTask: Task<Void,Never>?
+    var lastHistoryCheck=Date.distantPast
     var accountProfileDownloadID: String?
     var accountProfilePieces: [Int:String] = [:]
     var historyDownloadID: String?
@@ -103,6 +116,7 @@ enum Vault {
             if Deployment.legacyURLs.contains(state.server) { state.server=Deployment.serverURL; try save() }
             var values=URLResourceValues(); values.isExcludedFromBackup=true; var directory=file.deletingLastPathComponent(); try directory.setResourceValues(values)
             migrateChats()
+            startNetworkMonitoring()
             storedLegacyCount=(try? legacyAccount()?.state.messages.filter(\.visible).count) ?? 0
             if ProcessInfo.processInfo.arguments.contains("--storage-check") {
                 try save()
@@ -119,13 +133,14 @@ enum Vault {
         try data.write(to:file,options:[.atomic,.completeFileProtection])
     }
     func persist() { do { try save() } catch { self.error=error.localizedDescription } }
-    private static let network: URLSession = {
+    private static func makeNetwork() -> URLSession {
         let config=URLSessionConfiguration.ephemeral
         config.waitsForConnectivity=false
         config.timeoutIntervalForRequest=30
         config.timeoutIntervalForResource=150
         return URLSession(configuration:config)
-    }()
+    }
+    private static var network=makeNetwork()
     func request<T: Decodable>(_ path: String, body: Data? = nil, server: String? = nil, query: [URLQueryItem] = []) async throws -> T {
         guard !previewMode else { throw URLError(.notConnectedToInternet) }
         if server == nil { _ = try? await refreshEndpoint(force:path == "register") }
@@ -141,7 +156,8 @@ enum Vault {
         if path.hasPrefix("inbox/") {
             req.setValue(UserDefaults.standard.bool(forKey:"pushEnabled") ? PushRegistration.token : "off",forHTTPHeaderField:"X-Push-Device")
         }
-        req.timeoutInterval=75
+        if host.hasSuffix(".serveousercontent.com") {req.setValue("true",forHTTPHeaderField:"serveo-skip-browser-warning")}
+        req.timeoutInterval=20
         req.httpMethod=body == nil ? "GET":"POST"; req.httpBody=body
         req.setValue("application/json",forHTTPHeaderField:"Content-Type")
         req.setValue(relayAccessKey,forHTTPHeaderField:"X-Tiho-Access")
@@ -150,7 +166,7 @@ enum Vault {
             let (data,response)=try await Self.network.data(for:req)
             guard let response=response as? HTTPURLResponse else {throw URLError(.badServerResponse)}
             guard (200...299).contains(response.statusCode) else {
-                if response.statusCode==401,state.username != nil,!path.hasPrefix("auth/") {authLocked=true;UserDefaults.standard.set(true,forKey:"authLocked")}
+                if response.statusCode==401,state.username != nil,!path.hasPrefix("auth/") {authLocked=true;premium=nil;UserDefaults.standard.set(true,forKey:"authLocked")}
                 let serverError=(try? JSONSerialization.jsonObject(with:data)) as? [String:String]
                 let message=serverError?["error"] ?? (response.statusCode == 401 ? "Не подходит ключ доступа к серверу или токен аккаунта":"Сервер вернул HTTP \(response.statusCode)")
                 throw NSError(domain:"stupidchat.relay",code:response.statusCode,userInfo:[NSLocalizedDescriptionKey:message])
@@ -281,7 +297,7 @@ enum Vault {
             let result=SecItemUpdate(query as CFDictionary,[kSecValueData as String:vault.identity] as CFDictionary)
             guard result==errSecSuccess else {throw NSError(domain:"Keychain",code:Int(result))}
             state=restoredState
-            state.account=Account(id:reply.id,token:reply.token);state.username=reply.username
+            state.account=Account(id:reply.id,token:reply.token);state.username=reply.username;premium=nil
             if switched && state.accountProfileHash==nil {
                 state.profile.name=vault.name;state.peer=vault.peer
                 state.accountProfileHash=try profileHash()
@@ -301,17 +317,18 @@ enum Vault {
             historyPieces=[:];historyDownloadID=nil
             migrateChats()
             identity=restored;directoryPublished=false;accountProfilePieces=[:];accountProfileDownloadID=nil;authLocked=false;UserDefaults.standard.set(false,forKey:"authLocked")
+            await publishDirectoryIfNeeded()
             return true
         } catch {self.error="Не удалось войти. "+error.localizedDescription;return false}
     }
     func logout() async {
-        guard !recording else {error="Сначала завершите запись голосового сообщения.";return}
+        guard !recording,voiceDraft==nil else {error="Сначала завершите или отмените голосовое сообщение.";return}
         guard !busy else {return}
         busy=true;defer {busy=false}
         await finishBackgroundWork()
         do {
             let _: OK=try await request("auth/logout",body:Data("{}".utf8))
-            authLocked=true;UserDefaults.standard.set(true,forKey:"authLocked")
+            authLocked=true;premium=nil;UserDefaults.standard.set(true,forKey:"authLocked")
         } catch {self.error="Не удалось завершить сеанс. "+error.localizedDescription}
     }
     private func finishBackgroundWork() async {
@@ -548,7 +565,7 @@ enum Vault {
         await publishDirectoryIfNeeded()
         await publishProfileIfNeeded()
         Task {await flushOutbox()}
-        guard let account=state.account,let peer=state.peer else {
+        guard let account=state.account else {
             do {
                 if let account=state.account,!authLocked {let _: OK=try await request("session/\(account.id)")}
                 else {let _: OK=try await request("health")}
@@ -556,7 +573,7 @@ enum Vault {
             return
         }
         do {
-            let inbox: Inbox=try await request("inbox/\(account.id)",query:[URLQueryItem(name:"small",value:"1"),URLQueryItem(name:"chunked",value:"1"),URLQueryItem(name:"peer",value:peer.id)])
+            let inbox: Inbox=try await request("inbox/\(account.id)",query:[URLQueryItem(name:"small",value:"1"),URLQueryItem(name:"chunked",value:"1"),URLQueryItem(name:"mirror",value:"1"),URLQueryItem(name:"peer",value:state.peer?.id ?? "")])
             peerOnline=inbox.peerOnline
             if inbox.messages.isEmpty {return}
             var ids=[String](),changed=false
@@ -584,14 +601,19 @@ enum Vault {
                 }
                 guard let data=Data(base64Encoded:body) else {continue}
                 var decoded: (Message,Invite)?
-                for contact in allPeers {
+                var candidates=allPeers
+                if let sender=(envelope.outgoing == true ? envelope.outgoingTo:envelope.sender),!candidates.contains(where:{$0.id==sender.id}) {
+                    if let _=try? validatePeerKey(sender) {candidates.append(sender)}
+                }
+                for contact in candidates {
                     guard let key=try? sharedKey(for:contact),
                           let plain=try? ChaChaPoly.open(ChaChaPoly.SealedBox(combined:data),using:key,authenticating:Data(envelope.id.utf8)),
                           let message=try? JSONDecoder().decode(Message.self,from:plain),message.id==envelope.id else {continue}
                     decoded=(message,contact);break
                 }
                 guard let (message,contact)=decoded else {continue}
-                receive(message,from:contact)
+                if !allPeers.contains(where:{$0.id==contact.id}) {try rememberPeer(contact);if state.peer==nil {_ = selectPeer(contact.id)}}
+                receive(message,from:contact,outgoing:envelope.outgoing == true)
                 ids.append(envelope.id);downloads.removeValue(forKey:envelope.id);attachmentProgress=downloads.isEmpty ? nil:attachmentProgress;changed=true
             }
             if changed {state.messages.sort {$0.date<$1.date}}
@@ -601,7 +623,7 @@ enum Vault {
     func toggleRecording() async {
         if recording {
             recorder?.stop(); recording=false
-            if let url=recorder?.url, let data=try? Data(contentsOf:url) { try? FileManager.default.removeItem(at:url); await send(kind:"voice",data:data) }
+            if let url=recorder?.url, let data=try? Data(contentsOf:url) { try? FileManager.default.removeItem(at:url); voiceDraft=data;voiceDraftPeer=state.peer?.id;voiceTranscript="" }
             return
         }
         let allowed=await AVAudioApplication.requestRecordPermission()
@@ -609,7 +631,7 @@ enum Vault {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playAndRecord,mode:.default,options:[.defaultToSpeaker])
             try AVAudioSession.sharedInstance().setActive(true)
-            recorder=try AVAudioRecorder(url:URL.temporaryDirectory.appendingPathComponent("voice.m4a"),settings:[AVFormatIDKey:kAudioFormatMPEG4AAC,AVSampleRateKey:44100,AVNumberOfChannelsKey:1,AVEncoderAudioQualityKey:AVAudioQuality.high.rawValue])
+            recorder=try AVAudioRecorder(url:URL.temporaryDirectory.appendingPathComponent("voice.m4a"),settings:[AVFormatIDKey:kAudioFormatMPEG4AAC,AVSampleRateKey:24000,AVEncoderBitRateKey:64000,AVNumberOfChannelsKey:1,AVEncoderAudioQualityKey:AVAudioQuality.high.rawValue])
             recorder?.record(forDuration:120); recording=true
         } catch { self.error=error.localizedDescription }
     }
@@ -671,7 +693,7 @@ extension Chat {
         migrateChats();state.contacts?.append(peer)
     }
     @discardableResult func selectPeer(_ id: String) -> Bool {
-        guard !recording else {error="Сначала завершите запись голосового сообщения.";return false}
+        guard !recording,voiceDraft==nil else {error="Сначала завершите или отмените голосовое сообщение.";return false}
         guard let peer=allPeers.first(where:{$0.id==id}) else {return false}
         migrateChats()
         guard state.peer?.id != id else {return true}
@@ -683,9 +705,9 @@ extension Chat {
         state.lastProfileHash=nil;state.profilePublishedAt=nil;checkedProfile=nil;peerOnline=nil
         persist();return true
     }
-    func receive(_ incoming: Message,from peer: Invite) {
-        var message=incoming;message.mine=false;message.chatID=peer.id;message.delivery=nil
-        if let profile=message.profile,message.date >= (state.remoteProfileDates?[peer.id] ?? .distantPast) {
+    func receive(_ incoming: Message,from peer: Invite,outgoing:Bool = false) {
+        var message=incoming;message.mine=outgoing;message.chatID=peer.id;message.delivery=nil
+        if !outgoing,let profile=message.profile,message.date >= (state.remoteProfileDates?[peer.id] ?? .distantPast) {
             if state.remoteProfiles==nil {state.remoteProfiles=[:]};if state.remoteProfileDates==nil {state.remoteProfileDates=[:]}
             state.remoteProfiles?[peer.id]=profile;state.remoteProfileDates?[peer.id]=message.date
             if state.peer?.id==peer.id {state.remoteProfile=profile;state.remoteProfileDate=message.date}
@@ -698,5 +720,47 @@ extension Chat {
                 if (change.chatID ?? peer.id)==peer.id {applyChange(change)}
             }
         }
+    }
+}
+
+extension Chat {
+    func discardVoiceDraft() {transcriptionID=UUID();speechTask?.cancel();speechTask=nil;voiceDraft=nil;voiceDraftPeer=nil;voiceTranscript=""}
+    func transcribeVoiceDraft() async {
+        guard let data=voiceDraft else {return}
+        let permission=await withCheckedContinuation {continuation in SFSpeechRecognizer.requestAuthorization {continuation.resume(returning:$0)}}
+        guard permission == .authorized,let recognizer=SFSpeechRecognizer(locale:Locale(identifier:"ru-RU")),recognizer.supportsOnDeviceRecognition else {error="Локальная расшифровка русского языка недоступна на этом устройстве. Аудио не отправлено внешнему сервису.";return}
+        do {
+            let url=URL.temporaryDirectory.appendingPathComponent(UUID().uuidString+".m4a")
+            try data.write(to:url,options:[.atomic,.completeFileProtection])
+            let generation=UUID();transcriptionID=generation;speechTask?.cancel()
+            let request=SFSpeechURLRecognitionRequest(url:url);request.requiresOnDeviceRecognition=true
+            speechTask=recognizer.recognitionTask(with:request) { [weak self] result,failure in
+                Task { @MainActor in
+                    guard self?.transcriptionID==generation else {try? FileManager.default.removeItem(at:url);return}
+                    if let result {self?.voiceTranscript=result.bestTranscription.formattedString}
+                    if result?.isFinal==true || failure != nil {try? FileManager.default.removeItem(at:url);self?.speechTask=nil}
+                    if failure != nil {self?.error="Не удалось расшифровать на устройстве. Аудио не отправлено внешнему сервису."}
+                }
+            }
+        } catch {self.error=error.localizedDescription}
+    }
+}
+
+extension Chat {
+    private func startNetworkMonitoring() {
+        guard pathMonitor==nil else {return}
+        let monitor=NWPathMonitor();pathMonitor=monitor
+        monitor.pathUpdateHandler={ [weak self] path in
+            Task { @MainActor in
+                guard let self else {return}
+                if !self.sawNetworkPath {self.sawNetworkPath=true;return}
+                guard path.status == .satisfied,!self.state.server.contains("127.0.0.1"),!self.state.server.contains("localhost") else {return}
+                Self.network.invalidateAndCancel();Self.network=Self.makeNetwork()
+                self.nextSendAttempt = .distantPast
+                _ = try? await self.refreshEndpoint(force:true)
+                await self.flushOutbox();await self.poll()
+            }
+        }
+        monitor.start(queue:DispatchQueue(label:"stupidchat.network-path"))
     }
 }

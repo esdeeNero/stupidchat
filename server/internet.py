@@ -28,16 +28,19 @@ def stop(*_):
 signal.signal(signal.SIGTERM,stop); signal.signal(signal.SIGINT,stop)
 # Existing SQLite remains in place: changing the transport must not change identities.
 env={**os.environ,'TIHO_ACCESS_KEY':key,'TIHO_BIND':'127.0.0.1','PORT':'8787','TIHO_DB':str(server/'relay.sqlite3')}
+if (runtime/'webpush-venv/bin/python').exists():env.update(TIHO_WEBPUSH_PYTHON=str(runtime/'webpush-venv/bin/python'),TIHO_WEBPUSH_KEY=str(runtime/'webpush-private.pem'))
 log=open(runtime/'relay.log','a')
 relay=subprocess.Popen([sys.executable,str(server/'server.py')],env=env,stdout=log,stderr=log); children.append(relay)
 time.sleep(.4)
 if relay.poll() is not None: sys.exit('Relay did not start. Check relay.log; stop an existing server on port 8787 first.')
 if sys.platform=='darwin': children.append(subprocess.Popen(['caffeinate','-i','-w',str(os.getpid())]))
 command=['ssh','-F','/dev/null','-T','-o','BatchMode=yes','-o','ConnectTimeout=15','-o','StrictHostKeyChecking=accept-new','-o','UserKnownHostsFile='+str(runtime/'known_hosts'),'-o','IdentitiesOnly=yes','-o','IdentityFile=none','-o','ServerAliveInterval=30','-o','ServerAliveCountMax=3','-o','ExitOnForwardFailure=yes','-R','80:127.0.0.1:8787','nokey@localhost.run']
+if os.environ.get('TIHO_TUNNEL_PROVIDER','localhost')=='serveo':
+    command=['ssh','-F','/dev/null','-p','443','-T','-o','BatchMode=no','-o','PreferredAuthentications=keyboard-interactive','-o','NumberOfPasswordPrompts=1','-o','ConnectTimeout=15','-o','StrictHostKeyChecking=accept-new','-o','UserKnownHostsFile='+str(runtime/'serveo_known_hosts'),'-o','IdentitiesOnly=yes','-o','IdentityFile=none','-o','ServerAliveInterval=20','-o','ServerAliveCountMax=3','-o','ExitOnForwardFailure=yes','-R','80:127.0.0.1:8787','--','stupidchat@serveo.net','--https-only']
 try:
     with open(runtime/'tunnel.log','a') as output:
         while True:
-            tunnel=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
+            tunnel=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,text=True,bufsize=1)
             children.append(tunnel)
             current_url=None
             monitor_stop=threading.Event()

@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
 EPOCH = 978307200
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 
 
 def b64(data):
@@ -88,6 +88,10 @@ class Client:
         self.online=None
         self.downloads={}
         self.peer_keys={}
+        self.subscription={}
+        self.peer_badge={}
+        self.entitlement_check=0
+        self.history_check=0
         self.discovery_attempt=0
         self.discovery_time=self.state.get("endpointIssued",0)
         if load and self.path.exists():
@@ -144,9 +148,10 @@ class Client:
         if query:url+="?"+urllib.parse.urlencode(query)
         headers={"Content-Type":"application/json","User-Agent":"stupidchat/"+VERSION,"X-Tiho-Access":self.state.get("accessKey","")}
         if self.state.get("account"):headers["Authorization"]="Bearer "+self.state["account"]["token"]
+        if parsed.hostname and parsed.hostname.endswith(".serveousercontent.com"):headers["serveo-skip-browser-warning"]="true"
         req=urllib.request.Request(url,data=encode(body) if body is not None else None,headers=headers)
         try:
-            with urllib.request.urlopen(req,timeout=75) as response:return json.load(response)
+            with urllib.request.urlopen(req,timeout=20) as response:return json.load(response)
         except urllib.error.HTTPError as error:
             if retry and error.code in (502,503,504):
                 error.close()
@@ -193,7 +198,7 @@ class Client:
             self.state["account"]={"id":reply["id"],"token":reply["token"]}
             self.state["username"]=reply["username"]
             if not old:self.state["peer"]=restored.get("peer")
-            self.migrate_chats();self.peer_keys.clear()
+            self.migrate_chats();self.peer_keys.clear();self.subscription={};self.peer_badge={};self.entitlement_check=0
             self.request("directory/"+reply["id"],{"key":self.public_key()})
             self.state["locked"]=False;self.save();self.locked=False
         except Exception:
@@ -245,7 +250,7 @@ class Client:
         self.migrate_chats();peer=next(p for p in self.peers() if p["id"]==ident)
         self.state["peer"]=peer;self.state["remoteProfile"]=self.state["remoteProfiles"].get(ident,{"name":peer["name"],"bio":""})
         self.state["remoteProfileDate"]=self.state["remoteProfileDates"].get(ident)
-        self.online=None;self.save()
+        self.online=None;self.entitlement_check=0;self.save()
 
     def shared_key(self,peer=None):
         peer=peer or self.state.get("peer")
@@ -333,7 +338,10 @@ class Client:
         if self.state.get("remoteProfileDate") is not None:result["remoteProfileDate"]=self.state["remoteProfileDate"]
         return result
 
-    def sync_history(self):
+    def sync_history(self,background=False):
+        if background and any(not item.get("silent") for item in self.state.get("outbox",[])):return
+        if background and self.state.get("historyHash") and not self.state.get("historyUpload") and not any(k.startswith("history:") for k in self.downloads) and time.time()-self.history_check<60:return
+        self.history_check=time.time()
         account=self.state["account"]["id"]
         key=HKDF(algorithm=hashes.SHA256(),length=32,salt=b"stupidchat-self-history-v1",info=account.encode()).derive(un64(self.state["identity"]))
         info=self.request("selfhistory/"+account)
@@ -409,8 +417,12 @@ class Client:
         if self.locked:return
         self.discover()
         self.flush_one()
+        if time.time()-self.entitlement_check>30:
+            self.subscription=self.request("subscription/"+self.state["account"]["id"])
+            if self.state.get("peer"):self.peer_badge=self.request("peerbadge/"+self.state["account"]["id"],query={"peer":self.state["peer"]["id"]})
+            self.entitlement_check=time.time()
         self.sync_profile()
-        self.sync_history()
+        self.sync_history(background=True)
         selected=self.state.get("peer")
         if selected:
             profile_hash=hashlib.sha256(json.dumps(self.state["profile"],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
@@ -419,9 +431,8 @@ class Client:
             if previous.get("hash")!=profile_hash or time.time()-previous.get("date",0)>86400:
                 self.queue(kind="profile");published[selected["id"]]={"hash":profile_hash,"date":time.time()};self.save()
         peer=self.state.get("peer")
-        if not peer:return
         account=self.state["account"]["id"]
-        inbox=self.request("inbox/"+account,query={"small":"1","chunked":"1","peer":peer["id"]})
+        inbox=self.request("inbox/"+account,query={"small":"1","chunked":"1","mirror":"1","peer":peer["id"] if peer else ""})
         self.online=inbox.get("peerOnline")
         ack=[]
         for envelope in inbox["messages"]:
@@ -435,15 +446,23 @@ class Client:
                 body="".join(pieces[i] for i in range(envelope["parts"]))
             cipher=un64(body)
             message=None;contact=None
-            for candidate in self.peers():
+            candidates=self.peers()
+            descriptor=envelope.get("outgoingTo") if envelope.get("outgoing") else envelope.get("sender")
+            if descriptor and not any(p["id"]==descriptor["id"] for p in candidates):
+                try:self.validate_peer(descriptor);candidates.append(descriptor)
+                except ValueError:pass
+            for candidate in candidates:
                 try:
                     decoded=json.loads(ChaCha20Poly1305(self.shared_key(candidate)).decrypt(cipher[:12],cipher[12:],mid.encode()))
                     if decoded["id"]==mid:message=decoded;contact=candidate;break
                 except Exception:continue
             if message is None:continue
-            message["mine"]=False;message["chatID"]=contact["id"];message.pop("delivery",None)
+            if not any(p["id"]==contact["id"] for p in self.peers()):
+                self.state["contacts"].append(contact)
+                if not self.state.get("peer"):self.state["peer"]=contact
+            message["mine"]=bool(envelope.get("outgoing"));message["chatID"]=contact["id"];message.pop("delivery",None)
             self.migrate_chats()
-            if message.get("profile") and message["date"]>=self.state["remoteProfileDates"].get(contact["id"],float("-inf")):
+            if not envelope.get("outgoing") and message.get("profile") and message["date"]>=self.state["remoteProfileDates"].get(contact["id"],float("-inf")):
                 self.state["remoteProfiles"][contact["id"]]=message["profile"];self.state["remoteProfileDates"][contact["id"]]=message["date"]
                 if self.state["peer"]["id"]==contact["id"]:self.state["remoteProfile"]=message["profile"];self.state["remoteProfileDate"]=message["date"]
             message.pop("profile",None)

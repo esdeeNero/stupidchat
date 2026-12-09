@@ -213,9 +213,14 @@ struct ContactsView: View {
     }
 }
 struct ChatWallpaper: View {
+    @EnvironmentObject var chat: Chat
     @AppStorage("pattern") private var pattern = true
     @AppStorage("palette") private var palette = Palette.ocean
     private var accent: Color { palette.color }
+    @ViewBuilder private var customBackground:some View {
+        if let id=chat.state.peer?.id,let data=chat.state.chatStyles?[id]?.wallpaper,let image=UIImage(data:data) {Image(uiImage:image).resizable().scaledToFill().clipped()}
+        else {chat.state.peer.flatMap {chat.state.chatStyles?[$0.id]}.map {chatColor($0.background)} ?? ChatTheme.wallpaper}
+    }
     var body: some View {
         Canvas { context,size in
             guard pattern else {return}
@@ -227,7 +232,7 @@ struct ChatWallpaper: View {
                     context.stroke(Path(ellipseIn:CGRect(x:x+23,y:y+25,width:8,height:8)),with:.color(accent.opacity(0.07)),lineWidth:1)
                 }
             }
-        }.background(accent.opacity(0.10).background(ChatTheme.wallpaper)).ignoresSafeArea()
+        }.background(customBackground).clipped().ignoresSafeArea()
     }
 }
 struct ConversationView: View {
@@ -248,6 +253,8 @@ struct ConversationView: View {
     @SwiftUI.State private var searching=false
     @SwiftUI.State private var reply: Message?
     @SwiftUI.State private var favorites=false
+    @SwiftUI.State private var customize=false
+    @SwiftUI.State private var peerPremium: PremiumInfo?
     @FocusState private var composing: Bool
     var body: some View {
         ZStack {
@@ -262,6 +269,7 @@ struct ConversationView: View {
                             ForEach(visibleMessages) { message in
                                 MessageBubble(message:message,replyText:chat.activeMessages.first(where:{$0.id==message.replyTo && $0.visible}).map {$0.text.isEmpty ? "Вложение" : $0.text},onPlay:{ if let data=message.data { chat.play(data) } },onVideo:{ openVideo(message) })
                                     .contextMenu {
+                                        if message.kind=="voice",let data=message.data {Button("Расшифровать на устройстве",systemImage:"text.bubble") {chat.voiceDraft=data;chat.voiceDraftPeer=chat.state.peer?.id;Task {await chat.transcribeVoiceDraft()}}}
                                         Button("Ответить",systemImage:"arrowshape.turn.up.left") {reply=message;composing=true}
                                         Button(chat.state.starred?.contains(message.id) == true ? "Убрать из избранного" : "В избранное",systemImage:"star") {chat.toggleStar(message.id)}
                                         if !message.text.isEmpty {Button("Копировать",systemImage:"doc.on.doc") {UIPasteboard.general.string=message.text}}
@@ -279,7 +287,21 @@ struct ConversationView: View {
                 }
             }
         }
+        .task(id:chat.state.peer?.id) {if let account=chat.state.account,let peer=chat.state.peer {peerPremium=try? await chat.request("peerbadge/"+account.id,query:[URLQueryItem(name:"peer",value:peer.id)])}}
         .safeAreaInset(edge:.bottom,spacing:0) { composer }
+        .sheet(isPresented:$customize) {ChatStyleView()}
+        .sheet(isPresented:Binding(get:{chat.voiceDraft != nil},set:{if !$0 {chat.discardVoiceDraft()}})) {
+            NavigationStack {
+                Form {
+                    Button("Прослушать") {if let data=chat.voiceDraft {chat.play(data)}}
+                    Button("Расшифровать на устройстве") {Task {await chat.transcribeVoiceDraft()}}
+                    if !chat.voiceTranscript.isEmpty {Text(chat.voiceTranscript).textSelection(.enabled);Button("Отправить как текст") {Task {if await chat.send(text:chat.voiceTranscript,expectedPeerID:chat.voiceDraftPeer) {chat.discardVoiceDraft()}}}}
+                    Button("Отправить голосовое") {Task {if let data=chat.voiceDraft,await chat.send(kind:"voice",data:data,expectedPeerID:chat.voiceDraftPeer) {chat.discardVoiceDraft()}}}
+                    Button("Удалить запись",role:.destructive) {chat.discardVoiceDraft()}
+                }.navigationTitle("Голосовое сообщение")
+            }.presentationDetents([.medium,.large])
+        }
+
         .sheet(item:$editing) { message in
             NavigationStack {
                 Form { TextField("Текст сообщения",text:$replacement,axis:.vertical) }
@@ -297,11 +319,12 @@ struct ConversationView: View {
         .toolbar(.hidden,for:.tabBar)
         .toolbar {
             ToolbarItemGroup(placement:.keyboard) {Spacer();Button("Скрыть клавиатуру",systemImage:"keyboard.chevron.compact.down") {composing=false}}
+            ToolbarItem(placement:.topBarTrailing) {Button {customize=true} label:{Image(systemName:"paintpalette")}}
             ToolbarItem(placement:.topBarTrailing) {Button {favorites.toggle()} label: {Image(systemName:favorites ? "star.fill":"star")}.accessibilityLabel("Избранные сообщения")}
             ToolbarItem(placement:.principal) {
                 Button { profile=true } label: {
                     VStack(spacing:2) {
-                        Text(chat.state.remoteProfile.name).font(.headline).foregroundStyle(.primary)
+                        HStack {Text(chat.state.remoteProfile.name).font(.headline).foregroundStyle(.primary);if peerPremium?.premium==true {PremiumBadge(kind:peerPremium?.badge ?? "star")}}
                         Text(chat.peerOnline.map { $0 ? "В сети" : "Не в сети" } ?? "Статус неизвестен").font(.system(size:11)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -355,6 +378,8 @@ struct ConversationView: View {
     }
 }
 struct MessageBubble: View {
+    @EnvironmentObject var chat: Chat
+    private var custom: ChatStyle? {chat.state.peer.flatMap {chat.state.chatStyles?[$0.id]}}
     @AppStorage("palette") private var palette = Palette.ocean
     private var accent: Color { palette.color }
     let message: Message
@@ -377,16 +402,16 @@ struct MessageBubble: View {
                         }.padding(.vertical,5)
                     }.buttonStyle(.plain).foregroundStyle(accent)
                 }
-                if !message.text.isEmpty {Text(message.text).textSelection(.enabled)}
+                if !message.text.isEmpty {Text(message.text).font(.system(size:custom?.font ?? 17)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)}
                 HStack(spacing:4) {
                     if message.edited != nil {Text("изменено").font(.caption2)}
                     Text(message.date,style:.time).font(.system(size:10))
                     if message.mine {Image(systemName:message.delivery == "pending" ? "clock":"checkmark").font(.system(size:10,weight:.semibold)).accessibilityLabel(message.delivery == "pending" ? "Ожидает отправки":"Принято сервером")}
                 }.foregroundStyle(.secondary)
             }.padding(.horizontal,11).padding(.vertical,8)
-                .background(message.mine ? accent.opacity(0.23):Color.clear,in:UnevenRoundedRectangle(topLeadingRadius:17,bottomLeadingRadius:message.mine ? 17:5,bottomTrailingRadius:message.mine ? 5:17,topTrailingRadius:17))
+                .background(message.mine ? custom.map {chatColor($0.bubble)} ?? accent.opacity(0.23):Color.clear,in:UnevenRoundedRectangle(topLeadingRadius:17,bottomLeadingRadius:message.mine ? 17:5,bottomTrailingRadius:message.mine ? 5:17,topTrailingRadius:17))
                 .background(ChatTheme.incoming,in:UnevenRoundedRectangle(topLeadingRadius:17,bottomLeadingRadius:message.mine ? 17:5,bottomTrailingRadius:message.mine ? 5:17,topTrailingRadius:17))
-                .shadow(color:.black.opacity(0.035),radius:1,y:1).frame(maxWidth:285,alignment:message.mine ? .trailing:.leading)
+                .clipShape(RoundedRectangle(cornerRadius:custom?.radius ?? 17)).shadow(color:.black.opacity(0.035),radius:1,y:1).frame(maxWidth:285,alignment:message.mine ? .trailing:.leading)
             if !message.mine {Spacer(minLength:40)}
         }
     }
@@ -400,9 +425,10 @@ struct SettingsView: View {
             List {
                 Section {
                     NavigationLink { EditProfileView() } label: {
-                        HStack(spacing:16) {Avatar(profile:chat.state.profile,size:66);VStack(alignment:.leading,spacing:5) {Text(chat.state.profile.name).font(.title2.bold());Text(chat.state.profile.bio).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)}}.padding(.vertical,8)
+                        HStack(spacing:16) {Avatar(profile:chat.state.profile,size:66);VStack(alignment:.leading,spacing:5) {HStack {Text(chat.state.profile.name).font(.title2.bold());if chat.premium?.premium==true {PremiumBadge(kind:chat.premium?.badge ?? "star")}};Text(chat.state.profile.bio).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)}}.padding(.vertical,8)
                     }
                 }
+                Section {NavigationLink("stupidchat Premium") {PremiumView()}.task {if let account=chat.state.account {chat.premium=try? await chat.request("subscription/"+account.id)}}}
                 Section("Аккаунт") {
                     if chat.legacyMessageCount>0 {
                         NavigationLink("Восстановить прежнюю переписку · "+String(chat.legacyMessageCount)) {AuthenticationView()}
@@ -565,5 +591,63 @@ struct SecurityView: View {
             }
             Section("Ограничения прототипа") {Text("Сервер видит метаданные доставки. Нет Double Ratchet, forward secrecy и независимого аудита. Не используйте прототип там, где нужна проверенная защита высокого уровня.").font(.caption).foregroundStyle(.secondary)}
         }.navigationTitle("Конфиденциальность").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+func chatColor(_ hex:String) -> Color {
+    let value=UInt64(hex.replacingOccurrences(of:"#",with:""),radix:16) ?? 0x101b2c
+    return Color(red:Double((value>>16)&255)/255,green:Double((value>>8)&255)/255,blue:Double(value&255)/255)
+}
+func chatHex(_ color:Color) -> String {
+    var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0;UIColor(color).getRed(&r,green:&g,blue:&b,alpha:&a)
+    return String(format:"#%02x%02x%02x",Int(r*255),Int(g*255),Int(b*255))
+}
+struct ChatStyleView: View {
+    @EnvironmentObject var chat:Chat
+    @Environment(\.dismiss) private var dismiss
+    @SwiftUI.State private var style=ChatStyle()
+    @SwiftUI.State private var wallpaperSelection:PhotosPickerItem?
+    var body:some View {
+        NavigationStack {Form {
+            PhotosPicker(selection:$wallpaperSelection,matching:.images) {Text("Фоновое изображение")}
+            Button("Убрать изображение") {style.wallpaper=nil}
+            ColorPicker("Фон",selection:Binding(get:{chatColor(style.background)},set:{style.background=chatHex($0)}))
+            ColorPicker("Свои сообщения",selection:Binding(get:{chatColor(style.bubble)},set:{style.bubble=chatHex($0)}))
+            Slider(value:$style.font,in:14...26,step:1) {Text("Размер текста")}
+            Text("Размер текста: \(Int(style.font))")
+            Text("Так будет выглядеть сообщение").font(.system(size:style.font)).padding().background(chatColor(style.bubble),in:RoundedRectangle(cornerRadius:style.radius))
+            Slider(value:$style.radius,in:0...28) {Text("Скругление")}
+            Button("Сохранить") {if let id=chat.state.peer?.id {if chat.state.chatStyles==nil {chat.state.chatStyles=[:]};chat.state.chatStyles?[id]=style;chat.persist()};dismiss()}
+        }.navigationTitle("Оформление чата").onChange(of:wallpaperSelection) {_,item in Task {if let data=try? await item?.loadTransferable(type:Data.self),data.count<=3*1024*1024,UIImage(data:data) != nil {style.wallpaper=data}else{chat.error="Выберите изображение до 3 МБ"}}}.onAppear {if let id=chat.state.peer?.id {style=chat.state.chatStyles?[id] ?? ChatStyle()}}}
+    }
+}
+struct PremiumView:View {
+    @EnvironmentObject var chat:Chat
+    @SwiftUI.State private var tag=""
+    @SwiftUI.State private var badge="star"
+    var body:some View {Form {
+        Text(chat.premium?.premium==true ? "Premium активен ★":"stupidchat Premium")
+        Button("Купить — в разработке") {}.disabled(true)
+        if chat.premium?.premium==true {
+            Picker("Анимированный значок",selection:$badge) {Text("Звезда").tag("star");Text("Искра").tag("spark");Text("Орбита").tag("orbit")}
+            Button("Сохранить значок") {Task {if let account=chat.state.account {do {chat.premium=try await chat.request("subscription/"+account.id,body:JSONEncoder().encode(["badge":badge]))} catch {chat.error=error.localizedDescription}}}}
+        }
+        if chat.premium?.owner==true {
+            Text("Владелец · бесплатная выдача")
+            TextField("@логин",text:$tag).textInputAutocapitalization(.never)
+            Button("Выдать Premium на 30 дней") {Task {if let account=chat.state.account {do {let payload=GrantPremium(username:tag,days:30);let _:Chat.OK=try await chat.request("grantpremium/"+account.id,body:JSONEncoder().encode(payload));tag=""} catch {chat.error=error.localizedDescription}}}}
+        }
+    }.navigationTitle("Premium").task {if let account=chat.state.account {do {chat.premium=try await chat.request("subscription/"+account.id);badge=chat.premium?.badge ?? "star"} catch {chat.error=error.localizedDescription}}}}
+}
+struct GrantPremium:Encodable {let username:String;let days:Int}
+
+struct PremiumBadge:View {
+    let kind:String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @SwiftUI.State private var animate=false
+    var body:some View {
+        Image(systemName:kind=="orbit" ? "sparkles":kind=="spark" ? "sparkle":"star.fill")
+            .foregroundStyle(.purple).scaleEffect(animate ? 1.12:1).rotationEffect(.degrees(animate ? 8: -8))
+            .accessibilityLabel("Premium").onAppear {if !reduceMotion {withAnimation(.easeInOut(duration:1.6).repeatForever(autoreverses:true)) {animate=true}}}
     }
 }

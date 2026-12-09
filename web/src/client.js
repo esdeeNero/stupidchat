@@ -14,7 +14,7 @@ export class Client {
       const response=await fetch(requestURL,{cache:'no-store',credentials:'omit',headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(10000)});
       if(!response.ok)continue;
       const signed=verifyEndpoint(await response.json(),this.config.publicKey,this.state.endpointIssued||0);
-      const health=await fetch(signed.url+'/health',{credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(10000)});
+      const health=await fetch(signed.url+'/health',{credentials:'omit',cache:'no-store',headers:signed.url.includes('.serveousercontent.com')?{'serveo-skip-browser-warning':'true'}:{},signal:AbortSignal.timeout(10000)});
       if(!health.ok||(await health.json()).ok!==true)continue;
       this.state.server=signed.url;this.state.endpointIssued=signed.issuedAt;return;
     }catch{}}
@@ -22,15 +22,15 @@ export class Client {
   }
   async request(path,body,query,retry=true){
     const url=new URL(path,this.state.server+'/');if(query)url.search=new URLSearchParams(query);
-    const headers={'Content-Type':'application/json'};
+    const headers={'Content-Type':'application/json'};if(url.hostname.endsWith('.serveousercontent.com'))headers['serveo-skip-browser-warning']='true';
     if(this.state.account)headers.Authorization='Bearer '+this.state.account.token;
     let response;
-    try {response=await fetch(url,{method:body===undefined?'GET':'POST',body:body===undefined?undefined:JSON.stringify(body),headers,credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(30000)});}
+    try {response=await fetch(url,{method:body===undefined?'GET':'POST',body:body===undefined?undefined:JSON.stringify(body),headers,credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000)});}
     catch(error){if(retry){await this.discover(true);return this.request(path,body,query,false);}throw Error('Нет связи с сервером. Сообщения остаются в очереди.');}
     if(retry&&[502,503,504].includes(response.status)){await this.discover(true);return this.request(path,body,query,false);}
     let result;try{result=await response.json();}catch{result={};}
     if(!response.ok){
-      if(response.status===401&&!path.startsWith('auth/')){this.state.locked=true;await this.save();}
+      if(response.status===401&&!path.startsWith('auth/')){this.state.locked=true;this.subscription=undefined;this.badges={};await this.save();}
       const error=Error(result.error||'Сервер временно недоступен ('+response.status+')');error.status=response.status;throw error;
     }
     return result;
@@ -57,12 +57,12 @@ export class Client {
       const restored=stored||candidate||empty();
       this.state={...restored,server:this.state.server,endpointIssued:this.state.endpointIssued,identity:vault.identity,account:{id:reply.id,token:reply.token},username:reply.username,locked:false};
       if(!stored){this.state.profile={...this.state.profile,name:vault.name};this.state.peer=vault.peer||this.state.peer;}
-      this.downloads.clear();this.peerKeys.clear();this.migrate();
+      this.downloads.clear();this.peerKeys.clear();this.subscription=undefined;this.badges={};this.badgeChecked=0;this.migrate();
       await this.request('directory/'+reply.id,{key:publicKey(vault.identity)});
       await this.save();
     }catch(error){this.state=previous;throw error;}
   }
-  async logout(){await this.request('auth/logout',{});this.state.locked=true;await this.save();}
+  async logout(){await this.request('auth/logout',{});this.state.locked=true;this.subscription=undefined;this.badges={};await this.save();}
   async lookup(tag){const user=await this.request('lookup/'+encodeURIComponent(tag.trim().replace(/^@/,'').toLowerCase()),undefined,{account:this.state.account.id});if(user.id===this.state.account.id)throw Error('Это ваш аккаунт');return user;}
   peers(){const all=[...(this.state.contacts||[])];if(this.state.peer&&!all.some(p=>p.id===this.state.peer.id))all.push(this.state.peer);return all.sort((a,b)=>((a.chatID||'')+':'+a.id)<((b.chatID||'')+':'+b.id)?-1:((a.chatID||'')+':'+a.id)>((b.chatID||'')+':'+b.id)?1:0);}
   activeMessages(id=this.state.peer?.id){return this.state.messages.filter(m=>(m.chatID??this.state.peer?.id)===id);}
@@ -82,7 +82,7 @@ export class Client {
   async selectPeer(id){
     this.migrate();const peer=this.peers().find(p=>p.id===id);if(!peer)throw Error('Контакт не найден');
     this.state.peer=peer;this.state.remoteProfile=this.state.remoteProfiles[id]||{name:peer.name,bio:''};this.state.remoteProfileDate=this.state.remoteProfileDates[id];
-    this.state.lastReadByPeer[id]=now();this.online=false;await this.save();
+    this.state.lastReadByPeer[id]=now();this.online=false;this.badgeChecked=0;await this.save();
   }
   async peerKey(peer){const cacheKey=this.state.account.id+':'+peer.id+':'+peer.key;if(!this.peerKeys.has(cacheKey))this.peerKeys.set(cacheKey,await sharedKey(this.state.identity,peer,this.state.account.id));return this.peerKeys.get(cacheKey);}
   async key(salt){return derive(this.state.identity,salt,this.state.account.id);}
@@ -128,7 +128,10 @@ export class Client {
     finally{await this.save();}
   }
   async historyHash(snapshot){return digest({...snapshot,contacts:snapshot.contacts?.map(p=>({id:p.id,key:p.key,name:""})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),messages:[...snapshot.messages,...(snapshot.otherMessages||[])].sort((a,b)=>((a.chatID||'')+':'+a.id)<((b.chatID||'')+':'+b.id)?-1:((a.chatID||'')+':'+a.id)>((b.chatID||'')+':'+b.id)?1:0),otherMessages:undefined,peer:undefined,remoteProfile:{name:'Я',bio:'На связи, в своём ритме'},remoteProfileDate:undefined});}
-  async syncHistory(){
+  async syncHistory(background=false){
+    if(background&&this.state.outbox?.some(m=>!m.silent))return;
+    if(background&&this.state.historyHash&&!this.state.historyUpload&&![...this.downloads.keys()].some(k=>k.startsWith('historypiece:'))&&Date.now()-(this.lastHistoryCheck||0)<60000)return;
+    this.lastHistoryCheck=Date.now();
     const info=await this.request('selfhistory/'+this.state.account.id);
     if(info.revision<(this.state.historyRevision||0))throw Error('Сервер вернул прежнюю версию истории');
     if(info.revision!==(this.state.historyRevision||0)){
@@ -192,8 +195,8 @@ export class Client {
     await this.save();
   }
   async inbox(){
-    const peer=this.state.peer;if(!peer)return;
-    const account=this.state.account.id,info=await this.request('inbox/'+account,undefined,{small:'1',chunked:'1',peer:peer.id});this.online=info.peerOnline;
+    const peer=this.state.peer;
+    const account=this.state.account.id,info=await this.request('inbox/'+account,undefined,{small:'1',chunked:'1',mirror:'1',peer:peer?.id||''});this.online=info.peerOnline;
     const ack=[];
     for(const envelope of info.messages){
       let body=envelope.body;
@@ -205,9 +208,14 @@ export class Client {
         if(parts.size!==envelope.parts)continue;body=Array.from({length:envelope.parts},(_,i)=>parts.get(i)).join('');
       }
       let message,contact;
-      for(const candidate of this.peers()){try{const decoded=open(body,await this.peerKey(candidate),envelope.id);if(decoded.id===envelope.id){message=decoded;contact=candidate;break;}}catch{}}
-      if(!message)continue;message.mine=false;message.chatID=contact.id;delete message.delivery;
-      if(message.profile&&message.date>=(this.state.remoteProfileDates?.[contact.id]??-Infinity)){this.state.remoteProfiles||={};this.state.remoteProfileDates||={};this.state.remoteProfiles[contact.id]=message.profile;this.state.remoteProfileDates[contact.id]=message.date;if(this.state.peer?.id===contact.id){this.state.remoteProfile=message.profile;this.state.remoteProfileDate=message.date;}}delete message.profile;
+      const candidates=this.peers();
+      const descriptor=envelope.outgoing ? envelope.outgoingTo:envelope.sender;
+      if(descriptor&&!candidates.some(p=>p.id===descriptor.id)){try{this.validatePeer(descriptor);candidates.push(descriptor);}catch{}}
+      for(const candidate of candidates){try{const decoded=open(body,await this.peerKey(candidate),envelope.id);if(decoded.id===envelope.id){message=decoded;contact=candidate;break;}}catch{}}
+      if(!message)continue;
+      if(!this.peers().some(p=>p.id===contact.id)){this.state.contacts.push(contact);if(!this.state.peer){this.state.peer=contact;this.state.remoteProfile={name:contact.name,bio:''};}}
+      message.mine=!!envelope.outgoing;message.chatID=contact.id;delete message.delivery;
+      if(!envelope.outgoing&&message.profile&&message.date>=(this.state.remoteProfileDates?.[contact.id]??-Infinity)){this.state.remoteProfiles||={};this.state.remoteProfileDates||={};this.state.remoteProfiles[contact.id]=message.profile;this.state.remoteProfileDates[contact.id]=message.date;if(this.state.peer?.id===contact.id){this.state.remoteProfile=message.profile;this.state.remoteProfileDate=message.date;}}delete message.profile;
       if(['edit','delete'].includes(message.kind))this.apply(message);
       else if(!this.state.messages.some(m=>m.id===message.id&&m.chatID===contact.id)){this.state.messages.push(message);const changeKey=contact.id+':'+message.id;if(this.state.changes?.[changeKey]){this.apply(this.state.changes[changeKey]);delete this.state.changes[changeKey];}}
       ack.push(envelope.id);this.downloads.delete(envelope.id);
@@ -215,7 +223,10 @@ export class Client {
     if(ack.length){this.state.messages.sort((a,b)=>a.date-b.date);await this.save();await this.request('ack/'+account,{ids:ack});}
   }
   async tick(){
-    if(!this.signedIn)return;await this.discover();await this.flush();await this.inbox();await this.syncProfile();await this.syncHistory();
+    if(!this.signedIn)return;
+    await this.discover();await this.flush();await this.inbox();
+    try{if(this.state.peer&&Date.now()-(this.badgeChecked||0)>30000){this.badges||={};this.badges[this.state.peer.id]=await this.request('peerbadge/'+this.state.account.id,undefined,{peer:this.state.peer.id});this.badgeChecked=Date.now();}}catch{}
+    await this.syncProfile();await this.syncHistory(true);
     if(this.state.peer){const hash=await digest(this.state.profile),id=this.state.peer.id;this.state.ownProfilePublished||={};const old=this.state.ownProfilePublished[id];if(!old||old.hash!==hash||Date.now()-old.date>86400000){await this.queue('','profile');this.state.ownProfilePublished[id]={hash,date:Date.now()};await this.save();}}
   }
   async fingerprint(){const keys=[this.state.account.id+":"+publicKey(this.state.identity),this.state.peer.id+":"+this.state.peer.key].sort().join('|');const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(keys)));return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join('');}

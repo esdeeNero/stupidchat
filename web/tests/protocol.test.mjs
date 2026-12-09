@@ -15,7 +15,7 @@ test('vault round-trip and AEAD reject altered ciphertext',async()=>{const value
 test('signed discovery rejects tampering, HTTP and replay',()=>{const privateKey=random(32),key=b64(ed25519.getPublicKey(privateKey));const signed=info=>{const payload=new TextEncoder().encode(JSON.stringify(info));return {payload:b64(payload),signature:b64(ed25519.sign(payload,privateKey))};};const now=Date.now()/1000,good=signed({url:'https://test.app.lhr.life',issuedAt:now});assert.equal(verifyEndpoint(good,key).url,'https://test.app.lhr.life');assert.throws(()=>verifyEndpoint({...good,signature:b64(random(64))},key));assert.throws(()=>verifyEndpoint(signed({url:'http://test.app.lhr.life',issuedAt:now}),key));assert.throws(()=>verifyEndpoint(good,key,now+1));});
 test('same accounts, encrypted delivery, media, history merge, edits and deletions',async()=>{
  const a=client(),b=client(),password='correct-password-123';await a.login('web_alice',password,true);await b.login('web_bob',password,true);
- await a.addPeer(await a.lookup('@web_bob'));await b.addPeer(await b.lookup('web_alice'));
+ await a.addPeer(await a.lookup('@web_bob'));assert.equal(b.peers().length,0);
  await a.queue('Из браузера');assert.ok(!a.state.outbox[0].body.includes('Из браузера'));const id=a.state.messages[0].id;await a.flush();await b.inbox();assert.equal(b.state.messages[0].text,'Из браузера');
  const data=random(50000);await a.queue('','photo',data);for(let i=0;i<10&&a.state.outbox.length;i++)await a.flush();for(let i=0;i<10&&b.state.messages.length<2;i++)await b.inbox();assert.equal(b.state.messages[1].data,b64(data));
  await a.queue('Отредактировано','edit',undefined,id);await a.flush();await b.inbox();assert.equal(b.state.messages[0].text,'Отредактировано');
@@ -53,4 +53,14 @@ test('multiple chats isolate keys, inactive history, edits and pinned identities
  await other.selectPeer(carol.id);await a.selectPeer(bob.id);
  for(let i=0;i<6;i++){await a.syncHistory();await other.syncHistory();}
  assert.equal((await a.request('selfhistory/'+a.state.account.id)).revision,revision,'Selecting different chats must not re-upload history');
+});
+
+test('outgoing mirrors deliver text, media and edits to another session without snapshots',async()=>{
+ const a=client(),b=client(),other=client(),password='correct-password-123';
+ await a.login('multi_alice',password);await b.login('multi_bob',password);await other.login('multi_alice',password);
+ await a.addPeer(await a.lookup('multi_bob'));await a.queue('Mirror text');const mid=a.state.messages[0].id;await a.flush();await other.inbox();
+ assert.equal(other.state.messages.find(m=>m.id===mid).text,'Mirror text');assert.equal(other.state.messages.find(m=>m.id===mid).mine,true);assert.equal(other.state.peer.id,b.state.account.id);
+ const audio=random(16000);await a.queue('','voice',audio);while(a.state.outbox.length)await a.flush();for(let i=0;i<10&&!other.state.messages.some(m=>m.kind==='voice');i++)await other.inbox();assert.equal(other.state.messages.find(m=>m.kind==='voice').data,b64(audio));
+ await a.queue('Mirror edited','edit',undefined,mid);await a.flush();await other.inbox();assert.equal(other.state.messages.find(m=>m.id===mid).text,'Mirror edited');
+ await a.queue('','delete',undefined,mid);await a.flush();await other.inbox();assert.equal(other.state.messages.find(m=>m.id===mid).deleted,true);
 });

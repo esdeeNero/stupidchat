@@ -100,17 +100,20 @@ extension Chat {
         }
         if let id=state.peer?.id {state.remoteProfile=state.remoteProfiles?[id] ?? Profile(name:state.peer!.name);state.remoteProfileDate=state.remoteProfileDates?[id]}
     }
-    func syncAccountHistory() async {
+    func syncAccountHistory(background: Bool = false) async {
         if let running=historyTask {await running.value;return}
         let task=Task { @MainActor in
             defer {self.historyTask=nil}
-            await self.performAccountHistorySync()
+            await self.performAccountHistorySync(background:background)
         }
         historyTask=task
         await task.value
     }
-    private func performAccountHistorySync() async {
+    private func performAccountHistorySync(background: Bool) async {
         guard !busy,!authLocked,let account=state.account,state.username != nil else {return}
+        guard !background || !(state.outbox ?? []).contains(where:{$0.silent != true}) else {return}
+        if background,state.historyHash != nil,state.historyUpload==nil,historyDownloadID==nil,Date().timeIntervalSince(lastHistoryCheck)<60 {return}
+        lastHistoryCheck=Date()
         do {
             let info: AccountProfileInfo=try await request("selfhistory/\(account.id)")
             guard info.revision >= (state.historyRevision ?? 0) else {throw URLError(.cannotDecodeContentData)}
@@ -152,7 +155,7 @@ extension Chat {
                 try save()
             }
             let uploadBytes=Array((state.historyUpload?.body ?? "").utf8)
-            for _ in 0..<32 {
+            for _ in 0..<(background ? 4:32) {
                 guard !busy,!authLocked,let upload=state.historyUpload else {return}
                 let bytes=uploadBytes,total=(uploadBytes.count+8191)/8192
                 let index=min(upload.nextPiece,total-1)
@@ -192,7 +195,7 @@ extension Chat {
         accountProfileTask=Task { @MainActor in
             defer {accountProfileTask=nil}
             await syncAccountProfile()
-            await syncAccountHistory()
+            await syncAccountHistory(background:true)
         }
     }
 

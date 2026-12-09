@@ -12,12 +12,13 @@ const relay=spawn('python3',['../server/server.py'],{env:{...process.env,PORT:'1
 let browser;
 try {
  for(let i=0;i<60;i++){try{if((await fetch(api+'/health')).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
- browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
+ browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']});
  const context=await browser.newContext({viewport:{width:1280,height:880}}),page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));page.on('dialog',dialog=>dialog.accept());
  const secret=random(32),publicKey=b64(ed25519.getPublicKey(secret));
  await context.route('**/connection.json',route=>route.fulfill({json:{discovery:['https://raw.githubusercontent.com/stupidchat-qa/discovery.json'],publicKey}}));
  await context.route('https://raw.githubusercontent.com/stupidchat-qa/**',route=>{const payload=utf8(JSON.stringify({url:remote,issuedAt:Math.floor(Date.now()/1000)}));return route.fulfill({json:{payload:b64(payload),signature:b64(ed25519.sign(payload,secret))},headers:{'Access-Control-Allow-Origin':origin}});});
  await context.route(remote+'/**',async route=>{const request=route.request(),response=await fetch(api+request.url().slice(remote.length),{method:request.method(),headers:await request.allHeaders(),body:request.method()==='POST'?request.postData():undefined});await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});});
+ await context.grantPermissions(['microphone'],{origin});
  await page.goto(origin);await page.locator('#auth-submit').waitFor({state:'visible'});await page.screenshot({path:output+'/stupidchat-pwa-login.png'});
  await page.click('#signup-tab');await page.fill('#username','browser_alice');await page.fill('#password','correct-password-123');await page.fill('#confirmation','correct-password-123');await page.click('#auth-submit');await page.locator('#chat').waitFor({state:'visible',timeout:30000});
  const store={load:async()=>null,save:async()=>{}},bob=new Client(store,null);bob.state.server=api;await bob.login('browser_bob','correct-password-123',true);
@@ -27,6 +28,13 @@ try {
  for(let i=0;i<30;i++){await bob.inbox();if(bob.state.messages.some(m=>m.text==='Привет из PWA!'))break;await page.waitForTimeout(500);}
  assert.ok(bob.state.messages.some(m=>m.text==='Привет из PWA!'));
  await bob.queue('Привет! Теперь и в браузере ✦');await bob.flush();await page.locator('#messages').getByText('Привет! Теперь и в браузере ✦',{exact:true}).waitFor();
+ await page.click('#record');await page.waitForTimeout(600);await page.click('#record');await page.locator('#voice-dialog').waitFor({state:'visible'});
+ assert.equal(bob.state.messages.filter(m=>m.kind==='voice').length,0);
+ await page.click('#voice-cancel');
+ await page.click('#record');await page.waitForTimeout(600);await page.click('#record');await page.locator('#voice-dialog').waitFor({state:'visible'});await page.click('#voice-send');
+ for(let i=0;i<30;i++){await bob.inbox();if(bob.state.messages.some(m=>m.kind==='voice'))break;await page.waitForTimeout(500);}
+ assert.ok(bob.state.messages.some(m=>m.kind==='voice'));
+
  await page.reload();await page.locator('#chat').waitFor({state:'visible'});await page.locator('#messages').getByText('Привет из PWA!',{exact:true}).waitFor();
  const carol=new Client({load:async()=>null,save:async()=>{}},null);carol.state.server=api;await carol.login('browser_carol','correct-password-123',true);await carol.addPeer(await carol.lookup('browser_alice'));
  await page.fill('#tag','@browser_carol');await page.locator('#search-form button').click();await page.waitForFunction(()=>document.querySelector('#header-name').textContent.includes('browser_carol'));

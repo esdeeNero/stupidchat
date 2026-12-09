@@ -25,5 +25,7 @@
 	</dict>
 	<key>StupidChatPush</key>
 	<string>$(PUSH_ENTITLEMENTS)</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Локальная расшифровка голосовых сообщений по вашему запросу.</string>
 </dict>
 </plist>

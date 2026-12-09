@@ -190,6 +190,24 @@ import CryptoKit
         XCTAssertTrue(chat.activeMessages.isEmpty)
         chat.selectPeer(first.id);XCTAssertEqual(chat.activeMessages.first?.text,"Original history")
     }
+    func testFirstMessageCreatesVerifiedIncomingConversation() async throws {
+        let sender=Chat(),receiver=Chat(),original=Chat().state
+        defer {sender.state=original;sender.persist();UserDefaults.standard.set(false,forKey:"authLocked")}
+        var names=[String]()
+        for chat in [sender,receiver] {
+            chat.state=State();chat.state.server="http://127.0.0.1:18788";chat.state.automaticEndpoint=false;chat.state.relayAccessKey="upgrade-test"
+            let name="direct_"+UUID().uuidString.replacingOccurrences(of:"-",with:"").prefix(16);names.append(name)
+            let created=await chat.authenticate(username:name,password:"correct-password-123",signup:true);XCTAssertTrue(created,chat.error)
+        }
+        sender.addPeer(receiver.invitation)
+        XCTAssertTrue(receiver.allPeers.isEmpty)
+        let sent=await sender.send(text:"First contact without adding back");XCTAssertTrue(sent)
+        await sender.flushOutbox();await receiver.poll()
+        XCTAssertEqual(receiver.allPeers.count,1)
+        XCTAssertTrue(receiver.activeMessages.contains {$0.text=="First contact without adding back"})
+        XCTAssertEqual(receiver.state.peer?.id,sender.state.account?.id)
+        XCTAssertEqual(receiver.fingerprint,sender.fingerprint)
+    }
     func testPasswordVaultRejectsWrongPasswordAndTampering() throws {
         let plain=try JSONEncoder().encode(IdentityVault(identity:Data(repeating:7,count:32),name:"Test"))
         let sealed=try PasswordVault.seal(plain,password:"correct-password-123")

@@ -45,7 +45,23 @@ class App:
         else:self.show_chat()
         self.root.after(100,self.drain)
         self.root.after(2000,self.poll)
+        self.badge_frame=0
+        self.root.after(900,self.animate_badges)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
+
+    def animate_badges(self):
+        if self.page=="chat":
+            self.badge_frame=(self.badge_frame+1)%3
+            frames={"star":["★","✦","★"],"spark":["✦","✧","✦"],"orbit":["◉","◎","◉"]}
+            state=self.client.state
+            if self.client.subscription.get("premium"):
+                glyph=frames.get(self.client.subscription.get("badge"),frames["star"])[self.badge_frame]
+                self.profile_label.configure(text=state.get("profile",{}).get("name","stupidchat")+" "+glyph+"  ·  @"+state.get("username",""))
+            if self.client.peer_badge.get("premium"):
+                glyph=frames.get(self.client.peer_badge.get("badge"),frames["star"])[self.badge_frame]
+                peer=state.get("remoteProfile") or state.get("peer") or {}
+                self.peer_label.configure(text=peer.get("name","Собеседник")+" "+glyph+(" · в сети" if self.client.online else ""))
+        self.root.after(900,self.animate_badges)
 
     def close(self):
         self.executor.shutdown(wait=False,cancel_futures=True)
@@ -168,10 +184,10 @@ class App:
     def refresh_chat(self):
         if self.page!="chat":return
         state=self.client.state
-        self.profile_label.configure(text=state.get("profile",{}).get("name","stupidchat")+"  ·  @"+state.get("username",""))
+        self.profile_label.configure(text=state.get("profile",{}).get("name","stupidchat")+(" ★" if self.client.subscription.get("premium") else "")+"  ·  @"+state.get("username",""))
         peer=state.get("remoteProfile") or state.get("peer") or {}
         online=" · в сети" if self.client.online else ""
-        self.peer_label.configure(text=peer.get("name","Найдите собеседника по @логину")+online)
+        self.peer_label.configure(text=peer.get("name","Найдите собеседника по @логину")+(" ✦" if self.client.peer_badge.get("premium") else "")+online)
         peers=self.client.peers();self.chat_ids=[p["id"] for p in peers]
         self.chat_picker["values"]=[(state.get("remoteProfiles",{}).get(p["id"],{}).get("name") or p["name"]) for p in peers]
         if state.get("peer") and state["peer"]["id"] in self.chat_ids:self.chat_picker.current(self.chat_ids.index(state["peer"]["id"]))
@@ -263,6 +279,17 @@ class App:
     def show_profile(self):
         dialog=tk.Toplevel(self.root);dialog.title("Профиль аккаунта");dialog.geometry("600x560")
         profile=self.client.state["profile"]
+        ttk.Button(dialog,text="Купить Premium — в разработке",state="disabled").pack(pady=5)
+        if self.client.subscription.get("premium"):
+            ttk.Label(dialog,text="Premium активен ★").pack()
+            badge=ttk.Combobox(dialog,state="readonly",values=["star","spark","orbit"]);badge.set(self.client.subscription.get("badge","star"));badge.pack()
+            badge.bind("<<ComboboxSelected>>",lambda _:self.submit(lambda:self.client.request("subscription/"+self.client.state["account"]["id"],{"badge":badge.get()})))
+        if self.client.subscription.get("owner"):
+            def grant():
+                tag=simpledialog.askstring("Бесплатный Premium","@логин получателя",parent=dialog)
+                if tag:self.submit(lambda:self.client.request("grantpremium/"+self.client.state["account"]["id"],{"username":tag,"days":30}))
+            ttk.Button(dialog,text="Выдать Premium бесплатно",command=grant).pack(pady=5)
+
         for field,size in [("banner",(560,180)),("avatar",(100,100))]:
             if profile.get(field):
                 try:

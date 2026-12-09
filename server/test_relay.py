@@ -47,6 +47,43 @@ class RelayTests(unittest.TestCase):
         req=urllib.request.Request('http://127.0.0.1:18787/health',headers={'Origin':'https://attacker.example'})
         with self.assertRaises(urllib.error.HTTPError) as failure:urllib.request.urlopen(req)
         self.assertEqual(failure.exception.code,403);failure.exception.close()
+    def test_each_authenticated_device_gets_its_own_delivery(self):
+        a=self.call('register',{})
+        signup={'username':'fanout_user','password':'correct-password-123','mailbox':a['id'],'vault':base64.b64encode(os.urandom(128)).decode()}
+        first=self.call('auth/signup',signup,token=a['token'])
+        second=self.call('auth/login',{'username':'fanout_user','password':'correct-password-123'})
+        envelope={'id':'fanout-message','body':base64.b64encode(os.urandom(64)).decode()}
+        self.call('send/'+a['id'],envelope)
+        self.assertEqual(self.call('inbox/'+a['id'],token=first['token'])['messages'],[envelope])
+        self.call('ack/'+a['id'],{'ids':['fanout-message']},first['token'])
+        self.assertEqual(self.call('inbox/'+a['id'],token=first['token'])['messages'],[])
+        self.assertEqual(self.call('inbox/'+a['id'],token=second['token'])['messages'],[envelope])
+    def test_outgoing_mirror_and_media_authorization(self):
+        a=self.call('register',{});b=self.call('register',{});c=self.call('register',{})
+        text=base64.b64encode(os.urandom(12000)).decode()
+        self.call('send/'+b['id'],{'id':'outgoing-mirror','body':text},a['token'])
+        self.assertEqual(self.call('inbox/'+a['id'],token=a['token'])['messages'],[])
+        mirrored=self.call('inbox/'+a['id']+'?mirror=1&chunked=1&small=1',token=a['token'])['messages']
+        self.assertEqual(mirrored[0]['id'],'outgoing-mirror');self.assertTrue(mirrored[0]['outgoing'])
+        restored=''.join(self.call('piece/'+a['id']+'?message=outgoing-mirror&small=1&index='+str(i),token=a['token'])['body'] for i in range(mirrored[0]['parts']))
+        self.assertEqual(restored,text)
+        with self.assertRaises(urllib.error.HTTPError) as error:self.call('piece/'+c['id']+'?message=outgoing-mirror&index=0',token=c['token'])
+        self.assertEqual(error.exception.code,404);error.exception.close()
+        self.call('ack/'+a['id'],{'ids':['outgoing-mirror']},a['token'])
+        self.assertEqual(self.call('inbox/'+a['id']+'?mirror=1',token=a['token'])['messages'],[])
+        self.assertEqual(len(self.call('inbox/'+b['id'],token=b['token'])['messages']),1)
+    def test_quota_tracks_replace_update_delete_and_duplicates(self):
+        import sqlite3
+        from quota import TABLES,used
+        with sqlite3.connect(self.temp.name+'/db') as db:
+            db.execute('PRAGMA recursive_triggers=ON')
+            def check():self.assertEqual(used(db),sum(db.execute('SELECT coalesce(sum(length(body)),0) FROM '+t).fetchone()[0] for t in TABLES))
+            check()
+            db.execute("INSERT INTO messages VALUES ('quota-test','test','abcd',0)");check()
+            db.execute("INSERT OR IGNORE INTO messages VALUES ('quota-test','test','abcdef',0)");check()
+            db.execute("INSERT OR REPLACE INTO messages VALUES ('quota-test','test','abcdefgh',0)");check()
+            db.execute("UPDATE messages SET body='ab' WHERE id='quota-test'");check()
+            db.execute("DELETE FROM messages WHERE id='quota-test'");check()
     def test_delivery_auth_ack_and_idempotency(self):
         a=self.call('register',{}); b=self.call('register',{})
         envelope={'id':'unique','body':base64.b64encode(os.urandom(64)).decode()}

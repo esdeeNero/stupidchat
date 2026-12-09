@@ -10,7 +10,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python3 server/test_relay.py
+      - run: python3 -m unittest discover -s server -p 'test_*.py'
   ios-build:
     runs-on: macos-15
     steps:
