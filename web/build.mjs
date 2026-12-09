@@ -1,9 +1,16 @@
 import {build} from 'esbuild';
+import {createHash} from 'node:crypto';
 import {cp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 await rm('dist',{recursive:true,force:true});
 await mkdir('dist',{recursive:true});
 await cp('public','dist',{recursive:true});
-await build({entryPoints:['src/app.js'],bundle:true,format:'esm',target:['safari17','chrome120'],minify:true,outfile:'dist/app.js',legalComments:'eof'});
+const {version}=JSON.parse(await readFile('package.json','utf8'));
+await build({define:{__BUILD_VERSION__:JSON.stringify(version)},entryPoints:['src/app.js'],bundle:true,format:'esm',target:['safari17','chrome120'],minify:true,outfile:'dist/app.js',legalComments:'eof'});
+const hash=createHash('sha256').update(await readFile('dist/app.js')).digest('hex').slice(0,16);
+const script='app-'+hash+'.js';await cp('dist/app.js','dist/'+script);await rm('dist/app.js');
+await writeFile('dist/index.html',(await readFile('dist/index.html','utf8')).replace('./app.js','./'+script).replace('./app.css','./app.css?v='+version));
+await writeFile('dist/sw.js',(await readFile('dist/sw.js','utf8')).replace("'./app.js'",JSON.stringify('./'+script)).replace("'./app.css'",JSON.stringify('./app.css?v='+version)));
+await writeFile('dist/version.json',JSON.stringify({version,script}));
 await cp('../windows/public-connection.json','dist/connection.json');
 const licenses=await Promise.all(['@noble/ciphers','@noble/curves','@noble/hashes'].map(async name=>`${name}\n${await readFile(`node_modules/${name}/LICENSE`,'utf8')}`));
 await writeFile('dist/LICENSES.txt',licenses.join('\n\n'));

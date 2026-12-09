@@ -7,3 +7,5 @@
 @media(prefers-reduced-motion:reduce){.premium-badge,.recording{animation:none}}
 
 .header-profile{display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;background:transparent;border:0;color:inherit;cursor:pointer;padding:0}.header-profile h2{margin:0}.header-profile p{margin:4px 0 0}.header-profile>div{min-width:0}#peer-profile-bio{white-space:pre-wrap;overflow-wrap:anywhere}
+
+.app-update{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:1000;max-width:90vw;border:0;border-radius:16px;padding:12px 18px;background:#247bd0;color:white;box-shadow:0 4px 20px #0006;cursor:pointer}

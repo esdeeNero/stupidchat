@@ -70,9 +70,9 @@ function refresh(){
 async function poll(){
   if(!client||!client.signedIn||networkBusy||waitingActions||authBusy)return;
   networkBusy=true;
-  try{await client.tick();$('status').textContent=client.progress||'Синхронизировано · сообщения зашифрованы';client.progress='';if(promptedAccount!==client.state.account.id&&!document.querySelector('dialog[open]')){promptedAccount=client.state.account.id;if(!hasDisplayName(client.state.profile.name))$('name-prompt').showModal();}}
+  try{await client.tick(true);$('status').textContent=client.progress||'Синхронизировано · сообщения зашифрованы';client.progress='';if(promptedAccount!==client.state.account.id&&!document.querySelector('dialog[open]')){promptedAccount=client.state.account.id;if(!hasDisplayName(client.state.profile.name))$('name-prompt').showModal();}}
   catch(error){client.online=false;$('status').textContent=error.message;}
-  finally{networkBusy=false;refresh();if(client.signedIn&&client.state.outbox.length)setTimeout(poll,150);}
+  finally{networkBusy=false;refresh();if(client.signedIn&&client.state.outbox.length&&!client.sending)setTimeout(poll,150);}
 }
 function setSignup(value){signup=value;$('login-tab').classList.toggle('selected',!value);$('signup-tab').classList.toggle('selected',value);$('confirmation-row').hidden=!value;$('confirmation').required=value;$('password').autocomplete=value?'new-password':'current-password';$('auth-submit').textContent=value?'Создать аккаунт':'Войти в чат';$('auth-error').textContent='';}
 $('login-tab').onclick=()=>setSignup(false);$('signup-tab').onclick=()=>setSignup(true);
@@ -154,6 +154,9 @@ addEventListener('online',poll);document.addEventListener('visibilitychange',()=
 try{
   if(!window.isSecureContext||!crypto.subtle)throw Error('Для работы открой приложение по HTTPS.');
   const storage=await new EncryptedStorage().init(),config=await(await fetch('./connection.json')).json();client=await new Client(storage,config).init();
+  client.onInbox=()=>refresh();
+  client.onBackground=()=>refresh();
+  client.onOutbox=()=>{refresh();if(client.signedIn&&client.state.outbox.length)setTimeout(poll,150);};
   client.notice=message=>{client.progress=message;$('status').textContent=message;};refresh();
   if(client.signedIn&&client.state.peer)openConversation();
   if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
@@ -179,3 +182,17 @@ function showPeerProfile(){
 $('header-profile').onclick=showPeerProfile;
 $('set-name').onclick=()=>{$('name-prompt').close();$('settings').click();$('profile-name').focus();};
 $('later-name').onclick=()=>$('name-prompt').close();
+
+const installedVersion=__BUILD_VERSION__;
+$('app-version').textContent='stupidchat Web · '+installedVersion;
+let updateAvailable=false,lastUpdateCheck=0;
+function canUpdate(){return client?.signedIn&&!networkBusy&&!authBusy&&!waitingActions&&recorder?.state!=='recording'&&!voiceDraft&&!document.querySelector('dialog[open]')&&!$('message').value.trim()&&!editTarget&&!replyTo;}
+async function applyUpdate(){if(!canUpdate()){toast('Заверши запись, отправь черновик и закрой открытые окна — затем обновление установится.');return;}await client.save();location.reload();}
+async function checkUpdate(){
+ if(Date.now()-lastUpdateCheck<60000)return;lastUpdateCheck=Date.now();
+ try{const response=await fetch('./version.json?t='+Date.now(),{cache:'no-store'});if(!response.ok)return;const {version}=await response.json();if(typeof version==='string'&&/^\d+\.\d+\.\d+$/.test(version)&&version!==installedVersion){updateAvailable=true;$('update-app').hidden=false;try{const reg=await navigator.serviceWorker.getRegistration();await reg?.update();}catch{}if(canUpdate())await applyUpdate();}}catch{}
+}
+$('update-app').onclick=applyUpdate;
+setInterval(()=>{if(updateAvailable&&canUpdate())applyUpdate();else checkUpdate();},60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){lastUpdateCheck=0;checkUpdate();}});
+checkUpdate();

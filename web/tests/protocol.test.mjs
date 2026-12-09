@@ -66,3 +66,19 @@ test('outgoing mirrors deliver text, media and edits to another session without 
 });
 
 test('legacy and empty names fall back to login while explicit names survive',()=>{assert.equal(displayName({name:'Я'},'@alice'),'@alice');assert.equal(displayName({name:'   '},'@alice'),'@alice');assert.equal(displayName({name:'Алиса'},'@alice'),'Алиса');assert.equal(hasDisplayName('Я'),false);});
+
+test('incoming first contact is received even when sending is failing',async()=>{
+ const sender=client(),receiver=client(),password='correct-password-123';await sender.login('multi_alice',password);await receiver.login('multi_carol',password);
+ assert.equal(receiver.peers().length,0);await sender.addPeer(await sender.lookup('multi_carol'));await sender.queue('First contact while outbox fails');await sender.flush();
+ receiver.flush=async()=>{throw Error('Outgoing connection failed');};await receiver.tick();
+ assert.ok(receiver.peers().some(p=>p.id===sender.state.account.id));assert.ok(receiver.state.messages.some(m=>m.text==='First contact while outbox fails'&&!m.mine));
+});
+
+test('slow background sync does not hold first-contact delivery or its UI callback',async()=>{
+ const sender=client(),receiver=client(),password='correct-password-123';await sender.login('multi_alice',password);await receiver.login('multi_carol',password);
+ let release;const gate=new Promise(resolve=>{release=resolve;});receiver.maintenance=()=>gate;
+ await receiver.tick(true);assert.ok(receiver.syncing);
+ await sender.addPeer(await sender.lookup('multi_carol'));await sender.queue('First contact during stalled history');await sender.flush();
+ let displayed=false;receiver.onInbox=()=>{displayed=receiver.state.messages.some(m=>m.text==='First contact during stalled history');};
+ try{await receiver.tick(true);assert.ok(displayed);assert.ok(receiver.syncing);}finally{release();await receiver.finishBackground();}
+});

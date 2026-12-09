@@ -15,17 +15,26 @@ try {
  browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']});
  const context=await browser.newContext({viewport:{width:1280,height:880}}),page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));page.on('dialog',dialog=>dialog.accept());
  const secret=random(32),publicKey=b64(ed25519.getPublicKey(secret));
+ async function configureRoutes(context){
  await context.route('**/connection.json',route=>route.fulfill({json:{discovery:['https://raw.githubusercontent.com/stupidchat-qa/discovery.json'],publicKey}}));
  await context.route('https://raw.githubusercontent.com/stupidchat-qa/**',route=>{const payload=utf8(JSON.stringify({url:remote,issuedAt:Math.floor(Date.now()/1000)}));return route.fulfill({json:{payload:b64(payload),signature:b64(ed25519.sign(payload,secret))},headers:{'Access-Control-Allow-Origin':origin}});});
  await context.route(remote+'/**',async route=>{const request=route.request(),response=await fetch(api+request.url().slice(remote.length),{method:request.method(),headers:await request.allHeaders(),body:request.method()==='POST'?request.postData():undefined});await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});});
+ }
+ await configureRoutes(context);
  await context.grantPermissions(['microphone'],{origin});
- await page.goto(origin);await page.locator('#auth-submit').waitFor({state:'visible'});await page.screenshot({path:output+'/stupidchat-pwa-login.png'});
+ await page.goto(origin+'/?v=qa');await page.locator('#auth-submit').waitFor({state:'visible'});await page.screenshot({path:output+'/stupidchat-pwa-login.png'});
  await page.click('#signup-tab');await page.fill('#username','browser_alice');await page.fill('#password','correct-password-123');await page.fill('#confirmation','correct-password-123');await page.click('#auth-submit');await page.locator('#chat').waitFor({state:'visible',timeout:30000});
  await page.locator('#name-prompt').waitFor({state:'visible'});await page.click('#set-name');await page.fill('#profile-name','Алиса');await page.locator('#profile-form button[type=submit]').click();
  const store={load:async()=>null,save:async()=>{}},bob=new Client(store,null);bob.state.server=api;await bob.login('browser_bob','correct-password-123',true);
+ const receiverContext=await browser.newContext({viewport:{width:1280,height:880}});await configureRoutes(receiverContext);const receiverPage=await receiverContext.newPage();
+ await receiverPage.goto(origin+'/?v=qa');await receiverPage.fill('#username','browser_bob');await receiverPage.fill('#password','correct-password-123');await receiverPage.click('#auth-submit');await receiverPage.locator('#chat').waitFor({state:'visible'});await receiverPage.locator('#name-prompt').waitFor({state:'visible'});await receiverPage.click('#later-name');
+ assert.equal(await receiverPage.locator('#peer-list [data-chat-id]').count(),0);
+
  await page.fill('#tag','@browser_bob');await page.locator('#search-form button').click();await page.waitForFunction(()=>document.querySelector('#header-name').textContent.includes('browser_bob'));
- await bob.addPeer(await bob.lookup('browser_alice'));
+
  await page.fill('#message','Привет из PWA!');await page.locator('#composer button[type=submit]').click();
+ await receiverPage.locator('#peer-list [data-chat-id]').first().waitFor({state:'visible',timeout:20000});await receiverPage.locator('#peer-list [data-chat-id]').first().click();await receiverPage.locator('#messages').getByText('Привет из PWA!',{exact:true}).waitFor();await receiverContext.close();
+
  for(let i=0;i<30;i++){await bob.inbox();if(bob.state.messages.some(m=>m.text==='Привет из PWA!'))break;await page.waitForTimeout(500);}
  assert.ok(bob.state.messages.some(m=>m.text==='Привет из PWA!'));
  await page.click('#header-profile');await page.locator('#peer-profile-dialog').waitFor({state:'visible'});assert.equal(await page.locator('#peer-profile-name').innerText(),'@browser_bob');assert.equal(await page.locator('#peer-profile-tag').innerText(),'@browser_bob');await page.locator('#peer-profile-dialog .close-dialog').click();
@@ -39,7 +48,10 @@ try {
 
  await page.reload();await page.locator('#chat').waitFor({state:'visible'});await page.locator('#messages').getByText('Привет из PWA!',{exact:true}).waitFor();
  const carol=new Client({load:async()=>null,save:async()=>{}},null);carol.state.server=api;await carol.login('browser_carol','correct-password-123',true);await carol.addPeer(await carol.lookup('browser_alice'));
- await page.fill('#tag','@browser_carol');await page.locator('#search-form button').click();await page.waitForFunction(()=>document.querySelector('#header-name').textContent.includes('browser_carol'));
+ await carol.queue('Первое сообщение без поиска отправителя');await carol.flush();
+ await page.locator('#peer-list [data-chat-id="'+carol.state.account.id+'"]').waitFor({state:'visible',timeout:20000});
+ await page.locator('#peer-list [data-chat-id="'+carol.state.account.id+'"]').click();
+ await page.locator('#messages').getByText('Первое сообщение без поиска отправителя',{exact:true}).waitFor();
  assert.equal(await page.locator('#messages').getByText('Привет из PWA!',{exact:true}).count(),0);
  await page.fill('#message','Только для Carol');await page.locator('#composer button[type=submit]').click();
  for(let i=0;i<30;i++){await carol.inbox();if(carol.activeMessages().some(m=>m.text==='Только для Carol'))break;await page.waitForTimeout(500);}
@@ -63,5 +75,9 @@ try {
  assert.equal(encrypted.extractable,false);assert.ok(encrypted.cipher>0);assert.ok(!encrypted.plain.includes('Сохранено без сети'));
  await context.setOffline(false);for(let i=0;i<50;i++){await bob.inbox();if(bob.state.messages.some(m=>m.text==='Сохранено без сети'))break;await page.waitForTimeout(500);}
  assert.ok(bob.state.messages.some(m=>m.text==='Сохранено без сети'));assert.deepEqual(errors,[]);
- console.log('PASS: signup, signed discovery, chat, peer delivery, edit/delete, persistent encrypted storage, mobile layout, service worker, offline queue and reconnect');
+ await page.fill('#message','Черновик перед обновлением');
+ let future=true;await context.route('**/version.json?*',route=>{if(future){future=false;return route.fulfill({json:{version:'99.0.0'}});}return route.continue();});
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));await page.locator('#update-app').waitFor({state:'visible'});assert.equal(await page.inputValue('#message'),'Черновик перед обновлением');
+ await page.fill('#message','');await page.click('#update-app');await page.locator('#chat').waitFor({state:'visible'});await page.locator('#messages').getByText('Сохранено без сети',{exact:true}).waitFor();
+ console.log('PASS: first contact without reciprocal lookup, safe update, signup, signed discovery, chat, peer delivery, edit/delete, persistent encrypted storage, mobile layout, service worker, offline queue and reconnect');
 } finally {await browser?.close();relay.kill();await new Promise(resolve=>relay.once('exit',resolve));await rm(dir,{recursive:true,force:true});}

@@ -38,6 +38,7 @@ export class Client {
     return result;
   }
   async login(username,password,signup=false){
+    await this.finishBackground();
     username=username.trim().toLowerCase().replace(/^@/,'');
     if(!/^[a-z0-9_]{3,32}$/.test(username))throw Error('Логин: 3–32 латинских буквы, цифры или _.');
     if(password.length<12||password.length>128)throw Error('Пароль должен содержать 12–128 символов.');
@@ -64,7 +65,7 @@ export class Client {
       await this.save();
     }catch(error){this.state=previous;throw error;}
   }
-  async logout(){await this.request('auth/logout',{});this.state.locked=true;this.subscription=undefined;this.badges={};await this.save();}
+  async logout(){await this.finishBackground();await this.request('auth/logout',{});this.state.locked=true;this.subscription=undefined;this.badges={};await this.save();}
   async lookup(tag){const user=await this.request('lookup/'+encodeURIComponent(tag.trim().replace(/^@/,'').toLowerCase()),undefined,{account:this.state.account.id});if(user.id===this.state.account.id)throw Error('Это ваш аккаунт');return user;}
   peers(){const all=[...(this.state.contacts||[])];if(this.state.peer&&!all.some(p=>p.id===this.state.peer.id))all.push(this.state.peer);return all.sort((a,b)=>((a.chatID||'')+':'+a.id)<((b.chatID||'')+':'+b.id)?-1:((a.chatID||'')+':'+a.id)>((b.chatID||'')+':'+b.id)?1:0);}
   activeMessages(id=this.state.peer?.id){return this.state.messages.filter(m=>(m.chatID??this.state.peer?.id)===id);}
@@ -185,6 +186,7 @@ export class Client {
     this.state.outbox.push({id:message.id,recipient:peer.id,body,next:0,pieceSize:32768,silent:!!target||kind==='profile'});await this.save();
   }
   async flush(){
+    if(this.state.outbox.length&&this.directoryAccount!==this.state.account.id){await this.request('directory/'+this.state.account.id,{key:publicKey(this.state.identity)});this.directoryAccount=this.state.account.id;}
     const item=[...this.state.outbox].sort((a,b)=>a.body.length-b.body.length)[0];if(!item)return;
     let complete=false;const query=item.silent?{silent:'1'}:undefined,size=item.pieceSize||8192;
     if(item.body.length<=size){await this.request('send/'+item.recipient,{id:item.id,body:item.body},query);complete=true;}
@@ -222,11 +224,17 @@ export class Client {
       else if(!this.state.messages.some(m=>m.id===message.id&&m.chatID===contact.id)){this.state.messages.push(message);const changeKey=contact.id+':'+message.id;if(this.state.changes?.[changeKey]){this.apply(this.state.changes[changeKey]);delete this.state.changes[changeKey];}}
       ack.push(envelope.id);this.downloads.delete(envelope.id);
     }
-    if(ack.length){this.state.messages.sort((a,b)=>a.date-b.date);await this.save();await this.request('ack/'+account,{ids:ack});}
+    if(ack.length){this.state.messages.sort((a,b)=>a.date-b.date);await this.save();this.onInbox?.();await this.request('ack/'+account,{ids:ack});}
   }
-  async tick(){
+  async finishBackground(){await Promise.allSettled([this.sending,this.syncing].filter(Boolean));}
+  async tick(detach=false){
     if(!this.signedIn)return;
-    await this.discover();await this.flush();await this.inbox();
+    await this.discover();await this.inbox();
+    if(!this.sending)this.sending=this.flush().catch(error=>this.notice('Исходящие остаются в очереди: '+error.message)).finally(()=>{this.sending=undefined;this.onOutbox?.();});
+    if(!this.syncing)this.syncing=this.maintenance().catch(error=>this.notice('Фоновая синхронизация будет повторена: '+error.message)).finally(()=>{this.syncing=undefined;this.onBackground?.();});
+    if(!detach)await this.finishBackground();
+  }
+  async maintenance(){
     try{if(this.state.peer&&Date.now()-(this.badgeChecked||0)>30000){this.badges||={};this.badges[this.state.peer.id]=await this.request('peerbadge/'+this.state.account.id,undefined,{peer:this.state.peer.id});this.badgeChecked=Date.now();}}catch{}
     await this.syncProfile();await this.syncHistory(true);
     const missing=this.peers().filter(p=>!this.state.remoteProfiles?.[p.id]?.username),signature=missing.map(p=>p.id).sort().join(',');
