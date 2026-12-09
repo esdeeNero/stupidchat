@@ -9,13 +9,14 @@ import tempfile
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 from PIL import Image, ImageTk
-from core import Client, EPOCH, VERSION, dpapi, un64
+from core import Client, EPOCH, VERSION, dpapi, un64, display_name, has_display_name
 import datetime
 
 
 class App:
     def __init__(self, root):
         self.root=root
+        self.prompted_account=None
         self.root.title("stupidchat")
         icon=pathlib.Path(__file__).with_name("icon.png")
         if icon.exists():
@@ -56,11 +57,11 @@ class App:
             state=self.client.state
             if self.client.subscription.get("premium"):
                 glyph=frames.get(self.client.subscription.get("badge"),frames["star"])[self.badge_frame]
-                self.profile_label.configure(text=state.get("profile",{}).get("name","stupidchat")+" "+glyph+"  ·  @"+state.get("username",""))
+                self.profile_label.configure(text=display_name(state.get("profile",{}),"@"+state.get("username",""))+" "+glyph+"  ·  @"+state.get("username",""))
             if self.client.peer_badge.get("premium"):
                 glyph=frames.get(self.client.peer_badge.get("badge"),frames["star"])[self.badge_frame]
                 peer=state.get("remoteProfile") or state.get("peer") or {}
-                self.peer_label.configure(text=peer.get("name","Собеседник")+" "+glyph+(" · в сети" if self.client.online else ""))
+                self.peer_label.configure(text=display_name(peer,state.get("peer",{}).get("name","Собеседник"))+" "+glyph+(" · в сети" if self.client.online else ""))
         self.root.after(900,self.animate_badges)
 
     def close(self):
@@ -100,6 +101,14 @@ class App:
 
     def after_poll(self,_):
         self.refresh_chat()
+        account=self.client.state.get('account',{}).get('id')
+        if self.prompted_account!=account:
+            self.prompted_account=account
+            if not has_display_name(self.client.state.get('profile',{}).get('name')) and messagebox.askyesno('Как к тебе обращаться?','Хочешь установить имя? Пока отображается твой @логин.',parent=self.root):self.edit_name()
+
+    def edit_name(self):
+        name=simpledialog.askstring('Имя','Как тебя называть?',parent=self.root)
+        if name and name.strip():self.submit(lambda:self.client.set_profile_name(name),lambda _:self.refresh_chat())
 
     def clear(self):
         for widget in self.body.winfo_children():widget.destroy()
@@ -148,6 +157,7 @@ class App:
                 messagebox.showerror("stupidchat","Пароли не совпадают");return
         def work():
             self.client.login(username,password,signup)
+        self.prompted_account=None
         self.submit(work,lambda _:self.show_chat())
 
     def show_chat(self):
@@ -163,7 +173,7 @@ class App:
         ttk.Button(search,text="Найти человека",command=self.find).pack(side="right",padx=(8,0))
         self.chat_picker=ttk.Combobox(self.body,state="readonly")
         self.chat_picker.pack(fill="x",pady=(0,8));self.chat_picker.bind("<<ComboboxSelected>>",self.select_chat)
-        self.peer_label=ttk.Label(self.body,text="",font=("Inter",13,"bold"));self.peer_label.pack(anchor="w",pady=8)
+        self.peer_label=ttk.Label(self.body,text="",font=("Inter",13,"bold"));self.peer_label.pack(anchor="w",pady=8);self.peer_label.bind("<Button-1>",lambda _:self.show_peer_profile());self.peer_label.configure(cursor="hand2")
         frame=ttk.Frame(self.body);frame.pack(fill="both",expand=True)
         self.messages=ttk.Treeview(frame,columns=("author","text","time"),show="headings",selectmode="browse")
         for key,label,width in [("author","От",130),("text","Сообщение",570),("time","Время",95)]:
@@ -184,12 +194,12 @@ class App:
     def refresh_chat(self):
         if self.page!="chat":return
         state=self.client.state
-        self.profile_label.configure(text=state.get("profile",{}).get("name","stupidchat")+(" ★" if self.client.subscription.get("premium") else "")+"  ·  @"+state.get("username",""))
+        self.profile_label.configure(text=display_name(state.get("profile",{}),"@"+state.get("username",""))+(" ★" if self.client.subscription.get("premium") else "")+"  ·  @"+state.get("username",""))
         peer=state.get("remoteProfile") or state.get("peer") or {}
         online=" · в сети" if self.client.online else ""
-        self.peer_label.configure(text=peer.get("name","Найдите собеседника по @логину")+(" ✦" if self.client.peer_badge.get("premium") else "")+online)
+        self.peer_label.configure(text=display_name(peer,"@"+self.client.peer_badge["username"] if self.client.peer_badge.get("username") else state.get("peer",{}).get("name","Найдите собеседника по @логину"))+(" ✦" if self.client.peer_badge.get("premium") else "")+online)
         peers=self.client.peers();self.chat_ids=[p["id"] for p in peers]
-        self.chat_picker["values"]=[(state.get("remoteProfiles",{}).get(p["id"],{}).get("name") or p["name"]) for p in peers]
+        self.chat_picker["values"]=[display_name(state.get("remoteProfiles",{}).get(p["id"],{}),p["name"]) for p in peers]
         if state.get("peer") and state["peer"]["id"] in self.chat_ids:self.chat_picker.current(self.chat_ids.index(state["peer"]["id"]))
         visible=[m for m in self.client.active_messages() if m["kind"]!="profile" and not m.get("deleted")]
         signature=json.dumps(visible,sort_keys=True)
@@ -203,7 +213,7 @@ class App:
             if m.get("delivery"):value+="  ◷"
             if m.get("edited"):value+="  · изменено"
             stamp=datetime.datetime.fromtimestamp(m["date"]+EPOCH).strftime("%H:%M")
-            self.messages.insert("","end",iid=m["id"],values=("Вы" if m["mine"] else peer.get("name","Собеседник"),value,stamp))
+            self.messages.insert("","end",iid=m["id"],values=("Вы" if m["mine"] else display_name(peer,state.get("peer",{}).get("name","Собеседник")),value,stamp))
         if selected and selected[0] in self.visible:self.messages.selection_set(selected[0])
         if visible:self.messages.see(visible[-1]["id"])
 
@@ -276,6 +286,21 @@ class App:
             subprocess.Popen(["open",path])
         else:os.startfile(path)
 
+    def show_peer_profile(self):
+        peer=self.client.state.get('peer')
+        if not peer:return
+        profile=self.client.state.get('remoteProfile',{});tag=profile.get('username') or self.client.peer_badge.get('username')
+        dialog=tk.Toplevel(self.root);dialog.title('Профиль собеседника');dialog.geometry('600x520')
+        for field,size in [('banner',(560,180)),('avatar',(100,100))]:
+            if profile.get(field):
+                try:
+                    image=Image.open(io.BytesIO(un64(profile[field])));image.thumbnail(size);photo=ImageTk.PhotoImage(image);self.preview_images.append(photo);ttk.Label(dialog,image=photo).pack(pady=5)
+                except Exception:pass
+        ttk.Label(dialog,text=display_name(profile,'@'+tag if tag else peer['name']),font=('Inter',24,'bold')).pack(pady=10)
+        ttk.Label(dialog,text='@'+tag if tag else (peer['name'] if peer['name'].startswith('@') else 'Логин пока не получен')).pack()
+        ttk.Label(dialog,text='В сети' if self.client.online else 'Не в сети').pack(pady=5)
+        ttk.Label(dialog,text=profile.get('bio',''),wraplength=540).pack(pady=10)
+
     def show_profile(self):
         dialog=tk.Toplevel(self.root);dialog.title("Профиль аккаунта");dialog.geometry("600x560")
         profile=self.client.state["profile"]
@@ -297,10 +322,11 @@ class App:
                     photo=ImageTk.PhotoImage(image);self.preview_images.append(photo)
                     ttk.Label(dialog,image=photo).pack(pady=5)
                 except Exception:pass
-        ttk.Label(dialog,text=profile.get("name","Я"),font=("Inter",24,"bold")).pack(pady=8)
+        ttk.Label(dialog,text=display_name(profile,"@"+self.client.state["username"]),font=("Inter",24,"bold")).pack(pady=8)
         ttk.Label(dialog,text="@"+self.client.state["username"]).pack()
         ttk.Label(dialog,text=profile.get("bio",""),wraplength=540).pack(pady=10)
-        ttk.Label(dialog,text="Профиль синхронизируется с iPhone. В этой desktop-версии редактируйте его с телефона.",wraplength=540).pack(pady=10)
+        ttk.Button(dialog,text="Изменить имя",command=self.edit_name).pack(pady=5)
+        ttk.Label(dialog,text="Имя синхронизируется между устройствами. Аватар и баннер можно изменить с телефона или в веб-приложении.",wraplength=540).pack(pady=10)
         if self.client.state.get("peer"):
             ttk.Label(dialog,text="Код безопасности",font=("Inter",12,"bold")).pack()
             code=ttk.Entry(dialog);code.insert(0,self.client.fingerprint());code.configure(state="readonly");code.pack(fill="x",padx=20)

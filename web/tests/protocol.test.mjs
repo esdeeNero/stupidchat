@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {spawn} from 'node:child_process';
-import {Client} from '../src/client.js';
+import {Client,displayName,hasDisplayName} from '../src/client.js';
 import {vaultOpen,vaultSeal,sharedKey,un64,b64,open,seal,random,verifyEndpoint} from '../src/crypto.js';
 import {ed25519} from '@noble/curves/ed25519.js';
 let server,directory;
@@ -64,3 +64,5 @@ test('outgoing mirrors deliver text, media and edits to another session without 
  await a.queue('Mirror edited','edit',undefined,mid);await a.flush();await other.inbox();assert.equal(other.state.messages.find(m=>m.id===mid).text,'Mirror edited');
  await a.queue('','delete',undefined,mid);await a.flush();await other.inbox();assert.equal(other.state.messages.find(m=>m.id===mid).deleted,true);
 });
+
+test('legacy and empty names fall back to login while explicit names survive',()=>{assert.equal(displayName({name:'Я'},'@alice'),'@alice');assert.equal(displayName({name:'   '},'@alice'),'@alice');assert.equal(displayName({name:'Алиса'},'@alice'),'Алиса');assert.equal(hasDisplayName('Я'),false);});

@@ -21,12 +21,14 @@ try {
  await context.grantPermissions(['microphone'],{origin});
  await page.goto(origin);await page.locator('#auth-submit').waitFor({state:'visible'});await page.screenshot({path:output+'/stupidchat-pwa-login.png'});
  await page.click('#signup-tab');await page.fill('#username','browser_alice');await page.fill('#password','correct-password-123');await page.fill('#confirmation','correct-password-123');await page.click('#auth-submit');await page.locator('#chat').waitFor({state:'visible',timeout:30000});
+ await page.locator('#name-prompt').waitFor({state:'visible'});await page.click('#set-name');await page.fill('#profile-name','Алиса');await page.locator('#profile-form button[type=submit]').click();
  const store={load:async()=>null,save:async()=>{}},bob=new Client(store,null);bob.state.server=api;await bob.login('browser_bob','correct-password-123',true);
  await page.fill('#tag','@browser_bob');await page.locator('#search-form button').click();await page.waitForFunction(()=>document.querySelector('#header-name').textContent.includes('browser_bob'));
  await bob.addPeer(await bob.lookup('browser_alice'));
  await page.fill('#message','Привет из PWA!');await page.locator('#composer button[type=submit]').click();
  for(let i=0;i<30;i++){await bob.inbox();if(bob.state.messages.some(m=>m.text==='Привет из PWA!'))break;await page.waitForTimeout(500);}
  assert.ok(bob.state.messages.some(m=>m.text==='Привет из PWA!'));
+ await page.click('#header-profile');await page.locator('#peer-profile-dialog').waitFor({state:'visible'});assert.equal(await page.locator('#peer-profile-name').innerText(),'@browser_bob');assert.equal(await page.locator('#peer-profile-tag').innerText(),'@browser_bob');await page.locator('#peer-profile-dialog .close-dialog').click();
  await bob.queue('Привет! Теперь и в браузере ✦');await bob.flush();await page.locator('#messages').getByText('Привет! Теперь и в браузере ✦',{exact:true}).waitFor();
  await page.click('#record');await page.waitForTimeout(600);await page.click('#record');await page.locator('#voice-dialog').waitFor({state:'visible'});
  assert.equal(bob.state.messages.filter(m=>m.kind==='voice').length,0);

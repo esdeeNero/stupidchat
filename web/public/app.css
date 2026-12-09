@@ -5,3 +5,5 @@
 .conversation{background:var(--chat-bg,var(--bg))}.bubble.mine{background:var(--chat-mine,var(--mine))}.bubble{border-radius:var(--chat-radius,15px)!important}.bubble .message-text{font-size:var(--chat-font,16px)}.premium-badge{display:inline-block;color:#b29bff;animation:premium-spark 2s ease-in-out infinite}@keyframes premium-spark{50%{transform:rotate(25deg) scale(1.2);filter:drop-shadow(0 0 5px #b29bff)}}
 
 @media(prefers-reduced-motion:reduce){.premium-badge,.recording{animation:none}}
+
+.header-profile{display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;background:transparent;border:0;color:inherit;cursor:pointer;padding:0}.header-profile h2{margin:0}.header-profile p{margin:4px 0 0}.header-profile>div{min-width:0}#peer-profile-bio{white-space:pre-wrap;overflow-wrap:anywhere}

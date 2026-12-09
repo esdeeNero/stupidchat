@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]))
-from core import Client, b64, un64, vault_open, vault_seal, encode
+from core import Client, b64, un64, vault_open, vault_seal, encode, display_name, has_display_name
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 
@@ -38,6 +38,18 @@ class ProtocolTests(unittest.TestCase):
         client.state["accessKey"]="desktop-test"
         client.save=lambda:None
         return client
+
+    def test_profile_name_sync_and_legacy_fallback(self):
+        self.assertEqual(display_name({'name':'Я'},'@alice'),'@alice')
+        self.assertEqual(display_name({'name':' Alice '},'@alice'),'Alice')
+        self.assertFalse(has_display_name('   '))
+        a=self.client();a.login('name_profile','correct-password-123',True)
+        a.set_profile_name('Алиса')
+        b=self.client();b.login('name_profile','correct-password-123');b.sync_profile()
+        self.assertEqual(b.state['profile']['name'],'Алиса')
+        info=b.request('peerbadge/'+b.state['account']['id'],query={'peer':a.state['account']['id']})
+        self.assertEqual(info['username'],'name_profile')
+        tags=b.request('contacttags/'+b.state['account']['id'],{'ids':[a.state['account']['id']]})['tags'];self.assertEqual(tags[a.state['account']['id']],'name_profile')
 
     def test_history_merges_devices_and_deletion(self):
         a=self.client();a.state['accessKey']=''

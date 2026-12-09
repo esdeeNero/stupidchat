@@ -1,5 +1,7 @@
+export const hasDisplayName=name=>!!name?.trim()&&!['Я','Собеседник'].includes(name.trim());
+export const displayName=(profile,tag)=>hasDisplayName(profile?.name)?profile.name.trim():(tag&&hasDisplayName(tag)?tag:profile?.username?'@'+profile.username:'Пользователь');
 import {b64,privateKey,publicKey,vaultOpen,vaultSeal,verifyEndpoint,derive,sharedKey,seal,open,digest,un64,validatePeerKey} from './crypto.js';
-const empty=()=>({messages:[],outbox:[],profile:{name:'Я',bio:'На связи, в своём ритме'},remoteProfile:{name:'Собеседник',bio:'На связи, в своём ритме'}});
+const empty=()=>({messages:[],outbox:[],profile:{name:'',bio:'На связи, в своём ритме'},remoteProfile:{name:'Собеседник',bio:'На связи, в своём ритме'}});
 export const now=()=>Date.now()/1000-978307200;
 export class Client {
   constructor(storage,config){this.storage=storage;this.config=config;this.state=empty();this.downloads=new Map();this.lastDiscovery=0;this.notice=()=>{};this.online=false;this.peerKeys=new Map();}
@@ -57,7 +59,7 @@ export class Client {
       const restored=stored||candidate||empty();
       this.state={...restored,server:this.state.server,endpointIssued:this.state.endpointIssued,identity:vault.identity,account:{id:reply.id,token:reply.token},username:reply.username,locked:false};
       if(!stored){this.state.profile={...this.state.profile,name:vault.name};this.state.peer=vault.peer||this.state.peer;}
-      this.downloads.clear();this.peerKeys.clear();this.subscription=undefined;this.badges={};this.badgeChecked=0;this.migrate();
+      this.downloads.clear();this.peerKeys.clear();this.subscription=undefined;this.badges={};this.badgeChecked=0;this.tagsChecked=undefined;this.migrate();
       await this.request('directory/'+reply.id,{key:publicKey(vault.identity)});
       await this.save();
     }catch(error){this.state=previous;throw error;}
@@ -173,7 +175,7 @@ export class Client {
   async queue(text='',kind='text',data,target,replyTo,intendedID=this.state.peer?.id){
     const peer=this.peers().find(p=>p.id===intendedID),account=this.state.account?.id;
     if(!peer)throw Error('Сначала найдите собеседника по @логину');
-    const message={id:crypto.randomUUID(),text,kind,date:now(),mine:true,chatID:peer.id};if(kind==='profile')message.profile=this.state.profile;if(data)message.data=b64(data);if(target)message.target=target;if(replyTo)message.replyTo=replyTo;
+    const message={id:crypto.randomUUID(),text,kind,date:now(),mine:true,chatID:peer.id};if(kind==='profile')message.profile={...this.state.profile,username:this.state.username};if(data)message.data=b64(data);if(target)message.target=target;if(replyTo)message.replyTo=replyTo;
     if(target&&!this.state.messages.some(m=>m.id===target&&m.chatID===peer.id&&m.mine&&!m.deleted&&(kind==='delete'||(kind==='edit'&&m.kind==='text'&&text.trim()))))throw Error('Можно изменять только свои сообщения');
     if(this.state.outbox.length>=50)throw Error('Дождитесь отправки сообщений из очереди');
     const body=seal(message,await this.peerKey(peer),message.id);
@@ -227,6 +229,8 @@ export class Client {
     await this.discover();await this.flush();await this.inbox();
     try{if(this.state.peer&&Date.now()-(this.badgeChecked||0)>30000){this.badges||={};this.badges[this.state.peer.id]=await this.request('peerbadge/'+this.state.account.id,undefined,{peer:this.state.peer.id});this.badgeChecked=Date.now();}}catch{}
     await this.syncProfile();await this.syncHistory(true);
+    const missing=this.peers().filter(p=>!this.state.remoteProfiles?.[p.id]?.username),signature=missing.map(p=>p.id).sort().join(',');
+    if(signature&&signature!==this.tagsChecked){const {tags}=await this.request('contacttags/'+this.state.account.id,{ids:missing.map(p=>p.id)});for(const [id,username] of Object.entries(tags)){this.state.remoteProfiles[id]={...(this.state.remoteProfiles[id]||{}),username};if(this.state.peer?.id===id)this.state.remoteProfile={...this.state.remoteProfile,username};}this.tagsChecked=signature;await this.save();}
     if(this.state.peer){const hash=await digest(this.state.profile),id=this.state.peer.id;this.state.ownProfilePublished||={};const old=this.state.ownProfilePublished[id];if(!old||old.hash!==hash||Date.now()-old.date>86400000){await this.queue('','profile');this.state.ownProfilePublished[id]={hash,date:Date.now()};await this.save();}}
   }
   async fingerprint(){const keys=[this.state.account.id+":"+publicKey(this.state.identity),this.state.peer.id+":"+this.state.peer.key].sort().join('|');const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(keys)));return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join('');}

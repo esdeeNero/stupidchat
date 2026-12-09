@@ -10,6 +10,6 @@ info=plistlib.loads(path.read_bytes())
 if info.get("CFBundleIdentifier")!="app.tiho.privatechat":
     raise SystemExit("Unexpected application identifier")
 info["CFBundleShortVersionString"]=VERSION
-info["CFBundleVersion"]="21"
+info["CFBundleVersion"]="22"
 info["StupidChatStorage"]="native-login-keychain"
 path.write_bytes(plistlib.dumps(info))

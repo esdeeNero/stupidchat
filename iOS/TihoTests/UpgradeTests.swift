@@ -208,6 +208,11 @@ import CryptoKit
         XCTAssertEqual(receiver.state.peer?.id,sender.state.account?.id)
         XCTAssertEqual(receiver.fingerprint,sender.fingerprint)
     }
+    func testLegacyProfileNameFallsBackToLogin() {
+        XCTAssertEqual(Profile(name:"Я").displayed(fallback:"@alice").name,"@alice")
+        XCTAssertEqual(Profile(name:"  ").displayed(fallback:"@alice").name,"@alice")
+        XCTAssertEqual(Profile(name:"Алиса").displayed(fallback:"@alice").name,"Алиса")
+    }
     func testPasswordVaultRejectsWrongPasswordAndTampering() throws {
         let plain=try JSONEncoder().encode(IdentityVault(identity:Data(repeating:7,count:32),name:"Test"))
         let sealed=try PasswordVault.seal(plain,password:"correct-password-123")

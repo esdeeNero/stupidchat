@@ -86,8 +86,12 @@ def dispatch(db,action,ident,method,payload,query,token):
     if not auth.valid_token(db,ident,token):return 401,{'error':'Unauthorized'}
     if action in ('webpushkey','webpush'):return browser_push.dispatch(db,ident,method,payload)
     if action=='peerbadge' and method=='GET':
-        badge=subscriptions.info(db,query.get('peer',[''])[0]);return 200,{'premium':badge['premium'],'badge':badge['badge']}
+        peer=query.get('peer',[''])[0];badge=subscriptions.info(db,peer);login=db.execute('SELECT username FROM logins WHERE mailbox=?',(peer,)).fetchone();return 200,{'premium':badge['premium'],'badge':badge['badge'],'username':login[0] if login else None}
     if action in ('subscription','grantpremium'):return subscriptions.dispatch(db,action,ident,method,payload)
+    if action=='contacttags' and method=='POST':
+        ids=payload.get('ids',[])
+        if not isinstance(ids,list) or len(ids)>256 or any(not isinstance(i,str) or len(i)>64 for i in ids):return 400,{'error':'Invalid contacts'}
+        return 200,{'tags':dict(db.execute('SELECT mailbox,username FROM logins WHERE mailbox IN ('+','.join('?' for _ in ids)+')',ids).fetchall())}
     if action=='directory' and method=='POST':return directory.publish(db,ident,payload.get('key'))
     if action in ('selfprofile','selfpiece','selfchunk'):
         return profile_sync.dispatch(db,action,ident,method,payload,query)

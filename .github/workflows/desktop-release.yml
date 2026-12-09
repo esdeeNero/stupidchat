@@ -5,7 +5,7 @@ on:
       tag:
         description: Release tag
         required: true
-        default: v0.11.0
+        default: v0.11.1
 permissions:
   contents: read
 jobs:
@@ -43,7 +43,7 @@ jobs:
           $process = Start-Process -FilePath dist/stupidchat.exe -ArgumentList "--self-test" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Packaged Windows self-test failed" }
           New-Item -ItemType Directory -Force release
-          Copy-Item dist/stupidchat.exe release/stupidchat-0.11.0-windows-x64.exe
+          Copy-Item dist/stupidchat.exe release/stupidchat-0.11.1-windows-x64.exe
       - name: Mac application
         if: runner.os == 'macOS'
         run: |
@@ -55,7 +55,7 @@ jobs:
           security unlock-keychain -p ci-desktop-test "$RUNNER_TEMP/desktop-test.keychain-db"
           dist/StupidChat.app/Contents/MacOS/StupidChat --self-test
           mkdir -p release
-          ditto -c -k --keepParent dist/StupidChat.app release/stupidchat-0.11.0-macos-$(uname -m).zip
+          ditto -c -k --keepParent dist/StupidChat.app release/stupidchat-0.11.1-macos-$(uname -m).zip
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.os }}
@@ -78,7 +78,7 @@ jobs:
           path: release
       - name: Publish desktop apps
         run: |
-          test "$RELEASE_TAG" = "v0.11.0"
-          cp docs/DESKTOP-0.11.0.md release/INSTALL.md
+          test "$RELEASE_TAG" = "v0.11.1"
+          cp docs/DESKTOP-0.11.1.md release/INSTALL.md
           (cd release && sha256sum * > SHA256SUMS.txt)
-          gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" --title "stupidchat 0.11.0 — Prototype: direct delivery, voice and Premium" --notes-file docs/DESKTOP-0.11.0.md --prerelease
+          gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" --title "stupidchat 0.11.1 — Prototype: profiles and display names" --notes-file docs/DESKTOP-0.11.1.md --prerelease

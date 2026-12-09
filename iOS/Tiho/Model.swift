@@ -7,8 +7,11 @@ import Network
 import UIKit
 
 struct ChatStyle: Codable {var wallpaper:Data?;var background="#101b2c";var bubble="#4f99e8";var font:Double=17;var radius:Double=17}
-struct PremiumInfo: Codable {var premium:Bool;var owner:Bool?;var badge:String?}
-struct Profile: Codable, Equatable { var name = "Я"; var bio = "На связи, в своём ритме"; var avatar: Data?; var banner: Data? }
+struct PremiumInfo: Codable {var premium:Bool;var owner:Bool?;var badge:String?;var username:String?}
+struct Profile: Codable, Equatable { var name = ""; var bio = "На связи, в своём ритме"; var avatar: Data?; var banner: Data?; var username:String?
+    var hasDisplayName:Bool {!name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !["Я","Собеседник"].contains(name.trimmingCharacters(in:.whitespacesAndNewlines))}
+    func displayed(fallback:String="Пользователь") -> Profile {var copy=self;copy.name=hasDisplayName ? name.trimmingCharacters(in:.whitespacesAndNewlines):(username.map {"@"+$0} ?? (!["Я","Собеседник",""].contains(fallback) ? fallback:"Пользователь"));return copy}
+}
 struct Invite: Codable { let id: String; let key: Data; let name: String; var server: String? = nil }
 struct Message: Codable, Identifiable { var id = UUID().uuidString; var text = ""; var kind = "text"; var data: Data?; var date = Date(); var mine = true; var profile: Profile?; var delivery: String?; var target: String?; var edited: Date?; var deleted: Bool?; var replyTo: String?; var chatID: String?
     var visible: Bool { kind != "profile" && deleted != true }
@@ -439,7 +442,7 @@ enum Vault {
                       kind=="delete" || (kind=="edit" && original.kind=="text" && !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) else {return false}
             }
             // Ordinary text must never carry profile images or a banner.
-            if kind == "profile" {message.profile=state.profile}
+            if kind == "profile" {var profile=state.profile;profile.username=state.username;message.profile=profile}
             let plain=try JSONEncoder().encode(message)
             guard plain.count<=20*1024*1024 else {throw NSError(domain:"Сообщение больше 20 МБ",code:1)}
             let body=try ChaChaPoly.seal(plain,using:sharedKey(),authenticating:Data(message.id.utf8)).combined.base64EncodedString()
@@ -644,13 +647,24 @@ extension Chat {
         if let peer=state.peer,!result.contains(where:{$0.id==peer.id}) {result.append(peer)}
         return result.sorted {$0.id < $1.id}
     }
+    struct ContactTags:Decodable {let tags:[String:String]}
+    func resolveContactTags() async {
+        guard let account=state.account else {return}
+        let ids=allPeers.filter {state.remoteProfiles?[$0.id]?.username == nil}.map(\.id)
+        guard !ids.isEmpty else {return}
+        do {let reply:ContactTags=try await request("contacttags/"+account.id,body:JSONEncoder().encode(["ids":ids]))
+            for (id,username) in reply.tags {if state.remoteProfiles==nil {state.remoteProfiles=[:]};var profile=state.remoteProfiles?[id] ?? Profile();profile.username=username;state.remoteProfiles?[id]=profile;if state.peer?.id==id {state.remoteProfile.username=username}}
+            persist()
+        } catch { /* Older servers keep existing profile display until upgraded. */ }
+    }
+    var ownProfile:Profile {state.profile.displayed(fallback:state.username.map {"@"+$0} ?? "Пользователь")}
     var activeMessages: [Message] {messages(for:state.peer?.id)}
     func messages(for id: String?) -> [Message] {
         guard let id else {return []}
         return state.messages.filter {($0.chatID ?? state.peer?.id)==id}
     }
     func profile(for peer: Invite) -> Profile {
-        state.peer?.id==peer.id ? state.remoteProfile:(state.remoteProfiles?[peer.id] ?? Profile(name:peer.name))
+        (state.peer?.id==peer.id ? state.remoteProfile:(state.remoteProfiles?[peer.id] ?? Profile(name:peer.name))).displayed(fallback:peer.name)
     }
     func unread(for peer: Invite) -> Int {
         messages(for:peer.id).filter {!$0.mine && $0.visible && $0.date > (state.lastReadByPeer?[peer.id] ?? .distantPast)}.count

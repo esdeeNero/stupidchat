@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
 EPOCH = 978307200
-VERSION = "0.11.0"
+VERSION = "0.11.1"
 
 
 def b64(data):
@@ -79,11 +79,17 @@ def dpapi(data, decrypt=False):
         kernel.LocalFree(ctypes.cast(result.data,ctypes.c_void_p))
 
 
+def has_display_name(name):
+    return bool(str(name or '').strip()) and str(name).strip() not in ('Я','Собеседник')
+def display_name(profile, fallback='Пользователь'):
+    name=profile.get('name','')
+    return name.strip() if has_display_name(name) else ('@'+profile['username'] if profile.get('username') else fallback if has_display_name(fallback) else 'Пользователь')
+
 class Client:
     def __init__(self, path=None, load=True):
         default=pathlib.Path.home()/"Library/Application Support/stupidchat-desktop" if sys.platform=="darwin" else pathlib.Path(os.getenv("LOCALAPPDATA","."))/"stupidchat"
         self.path=path or default/"account.sealed"
-        self.state={"server":"","accessKey":"","messages":[],"outbox":[],"profile":{"name":"Я","bio":"На связи, в своём ритме"}}
+        self.state={"server":"","accessKey":"","messages":[],"outbox":[],"profile":{"name":"","bio":"На связи, в своём ритме"}}
         self.locked=True
         self.online=None
         self.downloads={}
@@ -269,7 +275,7 @@ class Client:
         if data is not None:
             if len(data)>18*1024*1024:raise ValueError("Вложение больше 18 МБ.")
             message["data"]=b64(data)
-        if kind=="profile":message["profile"]=self.state["profile"]
+        if kind=="profile":message["profile"]={**self.state["profile"],"username":self.state.get("username")}
         if target:
             if not any(m["id"]==target and m["mine"] and not m.get("deleted") and (kind=="delete" or (kind=="edit" and m["kind"]=="text" and text.strip())) for m in self.active_messages()):raise ValueError("Можно изменять только свои сообщения этого чата")
             message["target"]=target
@@ -310,6 +316,19 @@ class Client:
             for message in self.state["messages"]:
                 if message["id"]==item["id"] and message.get("chatID")==item["recipient"] and message["mine"]:message.pop("delivery",None)
         self.save()
+
+    def set_profile_name(self,name):
+        name=name.strip()
+        if not 1<=len(name)<=64:raise ValueError('Имя: от 1 до 64 символов')
+        self.sync_profile()
+        account=self.state['account']['id'];info=self.request('selfprofile/'+account)
+        if info['revision']!=self.state.get('profileRevision',0):raise ValueError('Профиль ещё загружается. Попробуйте через несколько секунд.')
+        profile={**self.state['profile'],'name':name};mid=str(uuid.uuid4());nonce=os.urandom(12)
+        key=HKDF(algorithm=hashes.SHA256(),length=32,salt=b'stupidchat-self-profile-v1',info=account.encode()).derive(un64(self.state['identity']))
+        body=b64(nonce+ChaCha20Poly1305(key).encrypt(nonce,encode({'profile':profile}),mid.encode()));parts=[body[i:i+8192] for i in range(0,len(body),8192)]
+        for index,piece in enumerate(parts):reply=self.request('selfchunk/'+account,{'id':mid,'base':info['revision'],'index':index,'total':len(parts),'body':piece})
+        self.state['profile']=profile;self.state['profileRevision']=reply['revision'];self.save()
+        if self.state.get('peer'):self.queue(kind='profile')
 
     def sync_profile(self):
         account=self.state["account"]["id"]
@@ -422,6 +441,13 @@ class Client:
             if self.state.get("peer"):self.peer_badge=self.request("peerbadge/"+self.state["account"]["id"],query={"peer":self.state["peer"]["id"]})
             self.entitlement_check=time.time()
         self.sync_profile()
+        missing=[p['id'] for p in self.peers() if not self.state.get('remoteProfiles',{}).get(p['id'],{}).get('username')]
+        if missing and missing!=getattr(self,'tags_checked',None):
+            tags=self.request('contacttags/'+self.state['account']['id'],{'ids':missing})['tags']
+            for ident,username in tags.items():
+                self.state.setdefault('remoteProfiles',{}).setdefault(ident,{})['username']=username
+                if self.state.get('peer',{}).get('id')==ident:self.state.setdefault('remoteProfile',{})['username']=username
+            self.tags_checked=missing;self.save()
         self.sync_history(background=True)
         selected=self.state.get("peer")
         if selected:

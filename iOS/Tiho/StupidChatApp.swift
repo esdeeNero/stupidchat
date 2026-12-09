@@ -76,7 +76,7 @@ struct Avatar: View {
     var body: some View {
         ZStack {
             LinearGradient(colors:[accent,Color(red:0.48,green:0.39,blue:0.84)],startPoint:.topLeading,endPoint:.bottomTrailing)
-            Text(String(profile.name.prefix(1)).uppercased()).font(.system(size:size*0.40,weight:.semibold)).foregroundStyle(.white)
+            Text(String(profile.name.hasPrefix("@") ? profile.name.dropFirst().prefix(1):profile.name.prefix(1)).uppercased()).font(.system(size:size*0.40,weight:.semibold)).foregroundStyle(.white)
             if let data=profile.avatar {
                 if String(data:data.prefix(3),encoding:.ascii)=="GIF" {AnimatedImage(data:data).id(data.hashValue)}
                 else if let image=UIImage(data:data) {Image(uiImage:image).resizable().scaledToFill()}
@@ -88,6 +88,8 @@ struct RootView: View {
     @EnvironmentObject var chat: Chat
     @Environment(\.scenePhase) var phase
     @SwiftUI.State private var selected=1
+    @SwiftUI.State private var askName=false
+    @SwiftUI.State private var promptedAccount:String?
     var body: some View {
         Group {
         if chat.authLocked || chat.state.username == nil {NavigationStack {AuthenticationView()}} else {
@@ -101,8 +103,11 @@ struct RootView: View {
         .alert("stupidchat",isPresented:Binding(get:{!chat.error.isEmpty},set:{if !$0 {chat.error=""}})) {
             Button("Понятно") { chat.error="" }
         } message: { Text(chat.error) }
+        .sheet(isPresented:$askName) {NamePromptView()}
+        .task(id:(chat.state.username ?? "")+String(chat.authLocked)+chat.allPeers.map(\.id).joined(separator:",")) {if !chat.authLocked {await chat.resolveContactTags()}}
+        .onChange(of:chat.authLocked) {_,locked in if locked {promptedAccount=nil}}
         .onChange(of:chat.state.profile) {_,_ in chat.accountProfileChanged()}
-        .task(id:phase) { guard phase == .active else {chat.peerOnline=nil;return}; if PushRegistration.supported && UserDefaults.standard.bool(forKey:"pushEnabled") { UIApplication.shared.registerForRemoteNotifications() }; while !Task.isCancelled { await chat.poll(); try? await Task.sleep(for:.seconds(3)) } }
+        .task(id:phase) { guard phase == .active else {chat.peerOnline=nil;return}; if PushRegistration.supported && UserDefaults.standard.bool(forKey:"pushEnabled") { UIApplication.shared.registerForRemoteNotifications() }; while !Task.isCancelled { await chat.poll();if !chat.authLocked,let id=chat.state.account?.id,chat.state.username != nil,promptedAccount != id {promptedAccount=id;if !chat.state.profile.hasDisplayName {askName=true}}; try? await Task.sleep(for:.seconds(3)) } }
     }
 }
 struct ChatListView: View {
@@ -324,12 +329,12 @@ struct ConversationView: View {
             ToolbarItem(placement:.principal) {
                 Button { profile=true } label: {
                     VStack(spacing:2) {
-                        HStack {Text(chat.state.remoteProfile.name).font(.headline).foregroundStyle(.primary);if peerPremium?.premium==true {PremiumBadge(kind:peerPremium?.badge ?? "star")}}
+                        HStack {Text(chat.state.remoteProfile.displayed(fallback:peerPremium?.username.map {"@"+$0} ?? chat.state.peer?.name ?? "Пользователь").name).font(.headline).foregroundStyle(.primary);if peerPremium?.premium==true {PremiumBadge(kind:peerPremium?.badge ?? "star")}}
                         Text(chat.peerOnline.map { $0 ? "В сети" : "Не в сети" } ?? "Статус неизвестен").font(.system(size:11)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
             }
-            ToolbarItem(placement:.topBarTrailing) { Button {profile=true} label: {Avatar(profile:chat.state.remoteProfile,size:34)}.accessibilityLabel("Профиль собеседника") }
+            ToolbarItem(placement:.topBarTrailing) { Button {profile=true} label: {Avatar(profile:chat.state.remoteProfile.displayed(fallback:peerPremium?.username.map {"@"+$0} ?? chat.state.peer?.name ?? "Пользователь"),size:34)}.accessibilityLabel("Профиль собеседника") }
             ToolbarItem(placement:.topBarTrailing) { Button {searching.toggle(); if !searching {search=""}} label: {Image(systemName:"magnifyingglass")}.accessibilityLabel("Поиск в переписке") }
         }
         .sheet(isPresented:$profile) { NavigationStack { PeerProfileView() } }
@@ -425,7 +430,7 @@ struct SettingsView: View {
             List {
                 Section {
                     NavigationLink { EditProfileView() } label: {
-                        HStack(spacing:16) {Avatar(profile:chat.state.profile,size:66);VStack(alignment:.leading,spacing:5) {HStack {Text(chat.state.profile.name).font(.title2.bold());if chat.premium?.premium==true {PremiumBadge(kind:chat.premium?.badge ?? "star")}};Text(chat.state.profile.bio).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)}}.padding(.vertical,8)
+                        HStack(spacing:16) {Avatar(profile:chat.ownProfile,size:66);VStack(alignment:.leading,spacing:5) {HStack {Text(chat.ownProfile.name).font(.title2.bold());if chat.premium?.premium==true {PremiumBadge(kind:chat.premium?.badge ?? "star")}};Text(chat.state.profile.bio).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)}}.padding(.vertical,8)
                     }
                 }
                 Section {NavigationLink("stupidchat Premium") {PremiumView()}.task {if let account=chat.state.account {chat.premium=try? await chat.request("subscription/"+account.id)}}}
@@ -513,14 +518,17 @@ struct PeerProfileView: View {
     @AppStorage("palette") private var palette = Palette.ocean
     private var accent: Color { palette.color }
     @EnvironmentObject var chat: Chat
-    private var profile: Profile {chat.state.remoteProfile}
+    @SwiftUI.State private var details:PremiumInfo?
+    private var tag:String? {details?.username ?? (chat.state.peer?.name.hasPrefix("@") == true ? String(chat.state.peer!.name.dropFirst()):nil)}
+    private var profile: Profile {chat.state.remoteProfile.displayed(fallback:tag.map {"@"+$0} ?? chat.state.peer?.name ?? "Пользователь")}
     var body: some View {
         List {
             Section {ProfileHeader(profile:profile).listRowInsets(EdgeInsets())}
             if let progress=chat.attachmentProgress {Section {ProgressView("Получение обновлений…",value:progress)}}
+            Section {if let tag {LabeledContent("Логин",value:"@"+tag).textSelection(.enabled)};Label(chat.peerOnline == true ? "В сети":"Не в сети",systemImage:"circle.fill").foregroundStyle(.secondary)}
             Section("О себе") {Text(profile.bio)}
             Section {Label("Сквозное шифрование",systemImage:"lock.fill").foregroundStyle(accent)}
-        }.navigationTitle(profile.name).navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle(profile.name).navigationBarTitleDisplayMode(.inline).task {if let account=chat.state.account,let peer=chat.state.peer {details=try? await chat.request("peerbadge/"+account.id,query:[URLQueryItem(name:"peer",value:peer.id)])}}
     }
 }
 struct ConnectionView: View {
@@ -650,4 +658,15 @@ struct PremiumBadge:View {
             .foregroundStyle(.purple).scaleEffect(animate ? 1.12:1).rotationEffect(.degrees(animate ? 8: -8))
             .accessibilityLabel("Premium").onAppear {if !reduceMotion {withAnimation(.easeInOut(duration:1.6).repeatForever(autoreverses:true)) {animate=true}}}
     }
+}
+
+struct NamePromptView: View {
+    @EnvironmentObject var chat:Chat
+    @Environment(\.dismiss) private var dismiss
+    @SwiftUI.State private var name=""
+    var body:some View {NavigationStack {Form {
+        Section {Text("Не хочешь установить имя? Пока вместо него отображается @"+(chat.state.username ?? "логин")+".");TextField("Твоё имя",text:$name).textContentType(.name)}
+        Button("Сохранить имя") {chat.state.profile.name=String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(64));chat.persist();Task {await chat.publishProfileIfNeeded(force:true)};dismiss()}.disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+        Button("Позже") {dismiss()}
+    }.navigationTitle("Как к тебе обращаться?")}.presentationDetents([.medium,.large])}
 }

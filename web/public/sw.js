@@ -1,4 +1,4 @@
-const CACHE='stupidchat-shell-0.11.0';
+const CACHE='stupidchat-shell-0.11.1';
 const SHELL=['./','./index.html','./app.js','./app.css','./manifest.webmanifest','./connection.json','./icon-192.png','./icon-512.png','./icon-maskable.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(SHELL))));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('stupidchat-shell-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
