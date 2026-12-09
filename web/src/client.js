@@ -1,7 +1,7 @@
 export const hasDisplayName=name=>!!name?.trim()&&!['Я','Собеседник'].includes(name.trim());
 export const displayName=(profile,tag)=>hasDisplayName(profile?.name)?profile.name.trim():(tag&&hasDisplayName(tag)?tag:profile?.username?'@'+profile.username:'Пользователь');
 import {b64,privateKey,publicKey,vaultOpen,vaultSeal,verifyEndpoint,derive,sharedKey,seal,open,digest,un64,validatePeerKey} from './crypto.js';
-const empty=()=>({messages:[],outbox:[],profile:{name:'',bio:'На связи, в своём ритме'},remoteProfile:{name:'Собеседник',bio:'На связи, в своём ритме'}});
+const empty=()=>({messages:[],outbox:[],profile:{name:'',bio:''},remoteProfile:{name:'Собеседник',bio:''}});
 export const now=()=>Date.now()/1000-978307200;
 export class Client {
   constructor(storage,config){this.storage=storage;this.config=config;this.state=empty();this.downloads=new Map();this.lastDiscovery=0;this.notice=()=>{};this.online=false;this.peerKeys=new Map();}
@@ -20,7 +20,7 @@ export class Client {
       if(!health.ok||(await health.json()).ok!==true)continue;
       this.state.server=signed.url;this.state.endpointIssued=signed.issuedAt;return;
     }catch{}}
-    if(!this.state.server)throw Error('Сервер пока недоступен. Mac владельца должен быть подключён к интернету.');
+    if(!this.state.server)throw Error('Сервер пока недоступен. Повторим подключение.');
   }
   async request(path,body,query,retry=true){
     const url=new URL(path,this.state.server+'/');if(query)url.search=new URLSearchParams(query);
@@ -130,7 +130,7 @@ export class Client {
     } catch(error){if(error.status===409)delete this.state[field];throw error;}
     finally{await this.save();}
   }
-  async historyHash(snapshot){return digest({...snapshot,contacts:snapshot.contacts?.map(p=>({id:p.id,key:p.key,name:""})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),messages:[...snapshot.messages,...(snapshot.otherMessages||[])].sort((a,b)=>((a.chatID||'')+':'+a.id)<((b.chatID||'')+':'+b.id)?-1:((a.chatID||'')+':'+a.id)>((b.chatID||'')+':'+b.id)?1:0),otherMessages:undefined,peer:undefined,remoteProfile:{name:'Я',bio:'На связи, в своём ритме'},remoteProfileDate:undefined});}
+  async historyHash(snapshot){return digest({...snapshot,contacts:snapshot.contacts?.map(p=>({id:p.id,key:p.key,name:""})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),messages:[...snapshot.messages,...(snapshot.otherMessages||[])].sort((a,b)=>((a.chatID||'')+':'+a.id)<((b.chatID||'')+':'+b.id)?-1:((a.chatID||'')+':'+a.id)>((b.chatID||'')+':'+b.id)?1:0),otherMessages:undefined,peer:undefined,remoteProfile:{name:'Я',bio:''},remoteProfileDate:undefined});}
   async syncHistory(background=false){
     if(background&&this.state.outbox?.some(m=>!m.silent))return;
     if(background&&this.state.historyHash&&!this.state.historyUpload&&![...this.downloads.keys()].some(k=>k.startsWith('historypiece:'))&&Date.now()-(this.lastHistoryCheck||0)<60000)return;
@@ -224,12 +224,14 @@ export class Client {
       else if(!this.state.messages.some(m=>m.id===message.id&&m.chatID===contact.id)){this.state.messages.push(message);const changeKey=contact.id+':'+message.id;if(this.state.changes?.[changeKey]){this.apply(this.state.changes[changeKey]);delete this.state.changes[changeKey];}}
       ack.push(envelope.id);this.downloads.delete(envelope.id);
     }
-    if(ack.length){this.state.messages.sort((a,b)=>a.date-b.date);await this.save();this.onInbox?.();await this.request('ack/'+account,{ids:ack});}
+    if(ack.length){this.state.messages.sort((a,b)=>a.date-b.date);this.onInbox?.();await this.save();await this.request('ack/'+account,{ids:ack});}
   }
   async finishBackground(){await Promise.allSettled([this.sending,this.syncing].filter(Boolean));}
   async tick(detach=false){
     if(!this.signedIn)return;
-    await this.discover();await this.inbox();
+    if(!this.state.server)await this.discover();
+    else if(!this.discovering)this.discovering=this.discover().catch(()=>{}).finally(()=>{this.discovering=undefined;});
+    await this.inbox();
     if(!this.sending)this.sending=this.flush().catch(error=>this.notice('Исходящие остаются в очереди: '+error.message)).finally(()=>{this.sending=undefined;this.onOutbox?.();});
     if(!this.syncing)this.syncing=this.maintenance().catch(error=>this.notice('Фоновая синхронизация будет повторена: '+error.message)).finally(()=>{this.syncing=undefined;this.onBackground?.();});
     if(!detach)await this.finishBackground();

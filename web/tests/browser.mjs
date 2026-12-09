@@ -41,6 +41,8 @@ try {
  assert.ok(bob.state.messages.some(m=>m.text==='Привет из PWA!'));
  await page.click('#header-profile');await page.locator('#peer-profile-dialog').waitFor({state:'visible'});assert.equal(await page.locator('#peer-profile-name').innerText(),'@browser_bob');assert.equal(await page.locator('#peer-profile-tag').innerText(),'@browser_bob');await page.locator('#peer-profile-dialog .close-dialog').click();
  await bob.queue('Привет! Теперь и в браузере ✦');await bob.flush();await page.locator('#messages').getByText('Привет! Теперь и в браузере ✦',{exact:true}).waitFor();
+
+ for(let i=0;i<3;i++){await bob.queue('Автообновление '+i);await bob.flush();await page.locator('#messages').getByText('Автообновление '+i,{exact:true}).waitFor({timeout:8000});}
  await page.click('#record');await page.waitForTimeout(600);await page.click('#record');await page.locator('#voice-dialog').waitFor({state:'visible'});
  assert.equal(bob.state.messages.filter(m=>m.kind==='voice').length,0);
  await page.click('#voice-cancel');

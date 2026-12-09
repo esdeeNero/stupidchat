@@ -32,9 +32,9 @@ function refresh(){
   }
   document.body.dataset.theme=state.theme||'dark';
   const name=peer?displayName(profile,client.badges?.[peer.id]?.username?'@'+client.badges[peer.id].username:peer.name):'Найди собеседника';
-  $('header-name').textContent=peer?name:'Твой личный чат';
+  $('header-name').textContent=peer?name:'Сообщения';
   if(client.badges?.[peer?.id]?.premium){const badge=document.createElement('span');badge.className='premium-badge';badge.textContent=' '+({star:'★',spark:'✦',orbit:'◉'}[client.badges[peer.id].badge]||'★');$('header-name').append(badge);}
-  $('presence').textContent=peer?(client.online?'в сети':'личная переписка · шифрование на устройствах'):'Найди человека по @логину';
+  $('presence').textContent=peer?(client.online?'в сети':'не в сети'):'Найди человека по @логину';
   avatar($('header-avatar'),profile,name);
   const appearance=state.chatStyles?.[peer?.id]||{};
   const conversation=document.querySelector('.conversation');conversation.style.backgroundImage=appearance.wallpaper&&/^data:image\/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(appearance.wallpaper)?'url('+appearance.wallpaper+')':'none';conversation.style.backgroundSize='cover';conversation.style.setProperty('--chat-bg',appearance.background||'var(--bg)');conversation.style.setProperty('--chat-mine',appearance.bubble||'var(--mine)');conversation.style.setProperty('--chat-font',(appearance.font||16)+'px');conversation.style.setProperty('--chat-radius',(appearance.radius??15)+'px');
@@ -70,7 +70,7 @@ function refresh(){
 async function poll(){
   if(!client||!client.signedIn||networkBusy||waitingActions||authBusy)return;
   networkBusy=true;
-  try{await client.tick(true);$('status').textContent=client.progress||'Синхронизировано · сообщения зашифрованы';client.progress='';if(promptedAccount!==client.state.account.id&&!document.querySelector('dialog[open]')){promptedAccount=client.state.account.id;if(!hasDisplayName(client.state.profile.name))$('name-prompt').showModal();}}
+  try{await client.tick(true);$('status').textContent=client.progress||'Подключено';client.progress='';if(promptedAccount!==client.state.account.id&&!document.querySelector('dialog[open]')){promptedAccount=client.state.account.id;if(!hasDisplayName(client.state.profile.name))$('name-prompt').showModal();}}
   catch(error){client.online=false;$('status').textContent=error.message;}
   finally{networkBusy=false;refresh();if(client.signedIn&&client.state.outbox.length&&!client.sending)setTimeout(poll,150);}
 }
@@ -150,7 +150,7 @@ addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPro
 for(const button of document.querySelectorAll('.install'))button.onclick=async()=>{if(installPrompt){await installPrompt.prompt();installPrompt=null;}else showInfo('Установить stupidchat','На iPhone: открой эту страницу в Safari → «Поделиться» → «На экран Домой».\n\nНа Mac: Safari → «Файл» → «Добавить в Dock».\n\nНа Windows: открой меню Edge или Chrome и выбери установку приложения.');};
 function viewport(){if(window.visualViewport)document.documentElement.style.setProperty('--app-height',Math.round(visualViewport.height)+'px');}
 visualViewport?.addEventListener('resize',viewport);viewport();
-addEventListener('online',poll);document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+addEventListener('online',poll);addEventListener('focus',poll);addEventListener('pageshow',poll);document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
 try{
   if(!window.isSecureContext||!crypto.subtle)throw Error('Для работы открой приложение по HTTPS.');
   const storage=await new EncryptedStorage().init(),config=await(await fetch('./connection.json')).json();client=await new Client(storage,config).init();
@@ -160,7 +160,7 @@ try{
   client.notice=message=>{client.progress=message;$('status').textContent=message;};refresh();
   if(client.signedIn&&client.state.peer)openConversation();
   if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
-  setInterval(poll,3000);poll();
+  setInterval(poll,1000);poll();
 }catch(error){$('auth-error').textContent='Не удалось открыть приложение: '+error.message;$('auth-submit').disabled=true;}
 
 $('customize-chat').onclick=()=>{if(!client.state.peer)return;const style=client.state.chatStyles?.[client.state.peer.id]||{};wallpaperDraft=style.wallpaper;$('chat-background').value=style.background||'#0e1726';$('chat-bubble').value=style.bubble||'#275b89';$('chat-font').value=style.font||16;$('chat-radius').value=style.radius??15;$('chat-style-dialog').showModal();};

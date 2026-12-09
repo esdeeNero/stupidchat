@@ -82,3 +82,14 @@ test('slow background sync does not hold first-contact delivery or its UI callba
  let displayed=false;receiver.onInbox=()=>{displayed=receiver.state.messages.some(m=>m.text==='First contact during stalled history');};
  try{await receiver.tick(true);assert.ok(displayed);assert.ok(receiver.syncing);}finally{release();await receiver.finishBackground();}
 });
+
+test('receiver renders before slow encrypted storage and does not wait for endpoint refresh',async()=>{
+ const sender=client(),receiver=client(),password='correct-password-123';await sender.login('multi_alice',password);await receiver.login('multi_carol',password);
+ await sender.addPeer(await sender.lookup('multi_carol'));await sender.queue('Render immediately');await sender.flush();
+ let releaseDiscovery,releaseSave;const discovery=new Promise(r=>releaseDiscovery=r),saving=new Promise(r=>releaseSave=r);
+ receiver.discover=()=>discovery;const save=receiver.save.bind(receiver);receiver.save=async()=>{await saving;return save();};receiver.maintenance=async()=>{};receiver.flush=async()=>{};
+ let rendered=false;receiver.onInbox=()=>{rendered=receiver.state.messages.some(m=>m.text==='Render immediately');};
+ const tick=receiver.tick(true);
+ try{await Promise.race([new Promise(resolve=>{const timer=setInterval(()=>{if(rendered){clearInterval(timer);resolve();}},10);setTimeout(()=>{clearInterval(timer);resolve();},2000);}),tick]);assert.ok(rendered,'Incoming UI must render while discovery and persistence are stalled');}
+ finally{releaseDiscovery();releaseSave();await tick;await receiver.finishBackground();}
+});
