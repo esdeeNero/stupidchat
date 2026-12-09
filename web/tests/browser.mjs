@@ -1,6 +1,6 @@
 import {chromium} from 'playwright-core';
 import {spawn} from 'node:child_process';
-import {mkdtemp,mkdir,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import assert from 'node:assert/strict';
 import {Client} from '../src/client.js';
@@ -22,7 +22,9 @@ try {
  }
  await configureRoutes(context);
  await context.grantPermissions(['microphone'],{origin});
- await page.goto(origin+'/?v=qa');await page.locator('#auth-submit').waitFor({state:'visible'});await page.screenshot({path:output+'/stupidchat-pwa-login.png'});
+ const legacyHTML=(await readFile('dist/index.html','utf8')).replace(/src="\.\/app-[a-f0-9]+\.js"/,'src="./app.js"');
+ await context.route(origin+'/?v=legacy',route=>route.fulfill({body:legacyHTML,contentType:'text/html'}));
+ await page.goto(origin+'/?v=legacy');await page.waitForURL('**web-update=*');await page.locator('#auth-submit').waitFor({state:'visible'});await page.screenshot({path:output+'/stupidchat-pwa-login.png'});
  await page.click('#signup-tab');await page.fill('#username','browser_alice');await page.fill('#password','correct-password-123');await page.fill('#confirmation','correct-password-123');await page.click('#auth-submit');await page.locator('#chat').waitFor({state:'visible',timeout:30000});
  await page.locator('#name-prompt').waitFor({state:'visible'});await page.click('#set-name');await page.fill('#profile-name','Алиса');await page.locator('#profile-form button[type=submit]').click();
  const store={load:async()=>null,save:async()=>{}},bob=new Client(store,null);bob.state.server=api;await bob.login('browser_bob','correct-password-123',true);

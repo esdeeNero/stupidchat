@@ -7,7 +7,7 @@ await cp('public','dist',{recursive:true});
 const {version}=JSON.parse(await readFile('package.json','utf8'));
 await build({define:{__BUILD_VERSION__:JSON.stringify(version)},entryPoints:['src/app.js'],bundle:true,format:'esm',target:['safari17','chrome120'],minify:true,outfile:'dist/app.js',legalComments:'eof'});
 const hash=createHash('sha256').update(await readFile('dist/app.js')).digest('hex').slice(0,16);
-const script='app-'+hash+'.js';await cp('dist/app.js','dist/'+script);await rm('dist/app.js');
+const script='app-'+hash+'.js';await cp('dist/app.js','dist/'+script);await writeFile('dist/app.js',`const url=new URL(location.href);url.searchParams.set('web-update',${JSON.stringify(version)});location.replace(url.href);`);
 await writeFile('dist/index.html',(await readFile('dist/index.html','utf8')).replace('./app.js','./'+script).replace('./app.css','./app.css?v='+version));
 await writeFile('dist/sw.js',(await readFile('dist/sw.js','utf8')).replace("'./app.js'",JSON.stringify('./'+script)).replace("'./app.css'",JSON.stringify('./app.css?v='+version)));
 await writeFile('dist/version.json',JSON.stringify({version,script}));
