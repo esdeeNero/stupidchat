@@ -33,6 +33,15 @@ log=open(runtime/'relay.log','a')
 relay=subprocess.Popen([sys.executable,str(server/'server.py')],env=env,stdout=log,stderr=log); children.append(relay)
 time.sleep(.4)
 if relay.poll() is not None: sys.exit('Relay did not start. Check relay.log; stop an existing server on port 8787 first.')
+# Let launchd restart the entire service if a critical child exits.
+def supervise():
+    while True:
+        time.sleep(5)
+        if relay.poll() is not None or (args.discovery_repo and publisher.poll() is not None):
+            print('Critical service exited; restarting supervisor',flush=True)
+            os.kill(os.getpid(),signal.SIGTERM)
+            return
+threading.Thread(target=supervise,daemon=True).start()
 if sys.platform=='darwin': children.append(subprocess.Popen(['caffeinate','-i','-w',str(os.getpid())]))
 command=['ssh','-F','/dev/null','-T','-o','BatchMode=yes','-o','ConnectTimeout=15','-o','StrictHostKeyChecking=accept-new','-o','UserKnownHostsFile='+str(runtime/'known_hosts'),'-o','IdentitiesOnly=yes','-o','IdentityFile=none','-o','ServerAliveInterval=30','-o','ServerAliveCountMax=3','-o','ExitOnForwardFailure=yes','-R','80:127.0.0.1:8787','nokey@localhost.run']
 if os.environ.get('TIHO_TUNNEL_PROVIDER','localhost')=='serveo':
